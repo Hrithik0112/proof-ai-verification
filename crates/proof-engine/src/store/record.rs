@@ -1,7 +1,10 @@
 use proof_core::{Evidence, Verdict};
 use serde_json::{Value, json};
 
-use crate::{RunReport, aggregate_required, has_process_evidence, sandbox::SandboxReport};
+use crate::{
+    RunReport, aggregate_required, has_process_evidence, planner::PlannedReport,
+    sandbox::SandboxReport,
+};
 
 use super::{
     Blob, Error, MAX_EVIDENCE, Store, insert_event, insert_evidence, unix_ms, verdict_name,
@@ -10,6 +13,7 @@ use super::{
 pub enum Observation<'a> {
     Fixtures(&'a RunReport),
     Sandbox(&'a SandboxReport),
+    Planner(&'a PlannedReport),
 }
 
 struct RecordedCheck {
@@ -40,6 +44,13 @@ impl Store {
                 report.exit_code(),
                 serde_json::to_value(report)?,
                 vec![self.sandbox_check(report)?],
+                json!({"docker_version": report.docker_version, "container_image": report.image}),
+            ),
+            Observation::Planner(report) => (
+                report.run.verdict,
+                report.run.exit_code(),
+                serde_json::to_value(report)?,
+                self.fixture_checks(&report.run)?,
                 json!({"docker_version": report.docker_version, "container_image": report.image}),
             ),
         };
@@ -80,7 +91,10 @@ impl Store {
             }
         }
         result = self.redactor.json(result);
-        if matches!(observation, Observation::Fixtures(_)) {
+        if matches!(
+            observation,
+            Observation::Fixtures(_) | Observation::Planner(_)
+        ) {
             result["checks"] =
                 Value::Array(checks.iter().map(|check| check.result.clone()).collect());
         } else if let Some(check) = checks.first() {

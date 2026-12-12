@@ -27,4 +27,4 @@ jobs:
       - name: Pull pinned runner image
         run: docker pull "$(cat crates/proof-engine/src/sandbox/image.txt)"
       - name: Test Docker isolation and cleanup
-        run: cargo test --locked -p proof-cli --test sandbox -- --include-ignored
+        run: cargo test --locked -p proof-cli --test sandbox --test planning -- --include-ignored

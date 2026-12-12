@@ -10,6 +10,7 @@ path = "src/main.rs"
 [dependencies]
 clap.workspace = true
 proof-engine.workspace = true
+rpassword = "7"
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

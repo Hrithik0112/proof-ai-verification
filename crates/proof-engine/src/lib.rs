@@ -1,6 +1,7 @@
 //! Runtime crate for verification check execution and scheduling.
 
 mod plan;
+pub mod planner;
 mod process;
 pub mod repository;
 pub mod sandbox;

@@ -31,7 +31,7 @@ pub(crate) struct Persistence {
 }
 
 impl Persistence {
-    async fn open(&self) -> Result<Store, Box<dyn std::error::Error>> {
+    pub(crate) async fn open(&self) -> Result<Store, Box<dyn std::error::Error>> {
         let path = match self
             .store
             .clone()
@@ -224,15 +224,16 @@ pub(crate) async fn rerun(persistence: &Persistence, id: i64) -> CliResult {
             )
             .await
         }
+        StoredPlan::Planner { .. } => crate::planning::rerun(&store, replay, id).await,
     }
 }
 
-fn output((details, exit): (serde_json::Value, u8)) -> CliResult {
+pub(crate) fn output((details, exit): (serde_json::Value, u8)) -> CliResult {
     write_json(&details)?;
     Ok(exit)
 }
 
-fn private_stage() -> io::Result<tempfile::TempDir> {
+pub(crate) fn private_stage() -> io::Result<tempfile::TempDir> {
     tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir()

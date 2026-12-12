@@ -150,7 +150,7 @@ impl Repository {
         })
     }
 
-    fn project(
+    pub(crate) fn project(
         &self,
         command_overrides: BTreeMap<String, Vec<String>>,
     ) -> Result<Project, RepositoryError> {
@@ -221,6 +221,10 @@ impl Repository {
             supported: issues.is_empty(),
             issues,
         })
+    }
+
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
     }
 
     fn has_framework_config(&self, stem: &str) -> Result<bool, RepositoryError> {
