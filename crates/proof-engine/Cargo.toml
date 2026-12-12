@@ -6,8 +6,11 @@ edition.workspace = true
 [dependencies]
 libc = "0.2"
 proof-core.workspace = true
+rustix = { version = "1", features = ["fs"] }
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.10"
+tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 toml = "0.9"
