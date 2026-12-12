@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::{
-    ReportedCheck, RunReport, aggregate, aggregate_required, has_process_evidence,
+    ReportedCheck, RunReport, aggregate, aggregate_required, has_required_evidence,
     repository::{Repository, Snapshot},
     sandbox::{self, SandboxReason, SandboxRequest},
 };
@@ -25,6 +25,7 @@ pub struct PlannedReport {
     pub source_sha256: Option<String>,
     pub docker_version: Option<String>,
     pub image: Option<&'static str>,
+    pub verifier_image: Option<String>,
     pub mode: Mode,
     pub criteria: Vec<Coverage>,
 }
@@ -56,8 +57,13 @@ pub fn capture_snapshot(plan: &ApprovedPlan, output: &Path) -> Result<Option<Sna
         .transpose()
 }
 
-pub fn runtime_identity() -> String {
-    format!("planner-v1:{}", sandbox::runtime_digest())
+pub fn runtime_identity(plan: &DraftPlan) -> String {
+    if plan.server.is_none() {
+        return format!("planner-v1:{}", sandbox::runtime_digest());
+    }
+    let verifier = super::digest(&sandbox::runtime_fingerprint())
+        .expect("verifier configuration is serializable");
+    format!("planner-v2:{}:{verifier}", sandbox::runtime_digest())
 }
 
 pub async fn execute(
@@ -76,6 +82,7 @@ pub async fn execute(
     let mut results = Vec::new();
     let mut docker_version = None;
     let mut image = None;
+    let mut verifier_image = None;
     for check in &plan.checks {
         if !cancelled.get() {
             tokio::select! { biased; _ = cancellation.as_mut() => {}, _ = ready(()) => {} }
@@ -84,39 +91,69 @@ pub async fn execute(
         let result = if cancelled.get() {
             status(&check.id, Verdict::Skipped, CheckReason::NotRun)
         } else {
-            match &check.action {
-                Action::NpmScript { script } => {
+            let launch = match (&check.action, &plan.server) {
+                (Action::NpmScript { script }, _) => Some((script, None)),
+                (_, Some(server)) => Some((
+                    &server.script,
+                    Some(sandbox::Readiness {
+                        port: server.port,
+                        path: server.ready_path.clone(),
+                    }),
+                )),
+                _ => None,
+            };
+            match launch {
+                Some((script, readiness)) => {
                     let staged = snapshot
                         .ok_or(preparation_error.unwrap_or("Source snapshot is unavailable"));
                     match staged.and_then(|(path, source)| {
                         npm_script_available(path, script).map(|()| (path, source))
                     }) {
                         Ok((path, source)) => {
+                            let mut command = Vec::new();
+                            if let Some(probe) = &readiness {
+                                command.extend([
+                                    "/usr/bin/env".into(),
+                                    format!("PORT={}", probe.port),
+                                ]);
+                            }
+                            command.extend([
+                                "npm".into(),
+                                "--ignore-scripts".into(),
+                                "run".into(),
+                                script.clone(),
+                            ]);
                             let request = SandboxRequest {
                                 repo: plan
                                     .repository
                                     .clone()
                                     .expect("approved npm action has a repository"),
                                 include: Vec::new(),
-                                command: vec![
-                                    "npm".into(),
-                                    "--ignore-scripts".into(),
-                                    "run".into(),
-                                    script.clone(),
-                                ],
+                                command,
                                 timeout: Duration::from_secs(check.timeout_seconds),
                                 fetch_dependencies: approved.fetch_dependencies,
                                 socket: None,
-                                readiness: None,
+                                readiness,
                             };
-                            let report = sandbox::run_snapshot(
-                                &request,
-                                Ok((path, source)),
-                                cancellation.as_mut(),
-                            )
-                            .await;
+                            let report = if check.action.port().is_some() {
+                                sandbox::verify_snapshot(
+                                    &request,
+                                    (path, source),
+                                    &check.action,
+                                    cancellation.as_mut(),
+                                )
+                                .await
+                            } else {
+                                sandbox::run_snapshot(
+                                    &request,
+                                    Ok((path, source)),
+                                    cancellation.as_mut(),
+                                )
+                                .await
+                            };
                             docker_version = report.docker_version.clone().or(docker_version);
                             image = Some(report.image);
+                            verifier_image = report.verifier_image.clone().or(verifier_image);
                             sandbox_result(&check.id, report)
                         }
                         Err(message) => status(
@@ -128,12 +165,7 @@ pub async fn execute(
                         ),
                     }
                 }
-                Action::Http { .. } => {
-                    unavailable(&check.id, "HTTP verification is unavailable until P6")
-                }
-                Action::Browser { .. } => {
-                    unavailable(&check.id, "Browser verification is unavailable until P6")
-                }
+                None => unavailable(&check.id, "Verification needs approved server settings"),
             }
         };
         results.push(ReportedCheck { required, result });
@@ -159,6 +191,7 @@ pub async fn execute(
         source_sha256: snapshot.map(|(_, source)| source.source_sha256.clone()),
         docker_version,
         image,
+        verifier_image,
         mode: plan.mode,
         criteria,
     }
@@ -188,7 +221,7 @@ fn coverage(plan: &DraftPlan, results: &[ReportedCheck]) -> Vec<Coverage> {
                 checks.iter().map(|check| {
                     (
                         check.result.verdict,
-                        has_process_evidence(&check.result.evidence),
+                        has_required_evidence(&check.result.evidence),
                     )
                 }),
                 false,
@@ -196,7 +229,9 @@ fn coverage(plan: &DraftPlan, results: &[ReportedCheck]) -> Vec<Coverage> {
             let reason = gap.map(|gap| gap.reason.clone()).or_else(|| {
                 checks.iter().find_map(|check| match &check.result.reason {
                     Some(
-                        CheckReason::Unverified { message } | CheckReason::ProcessError { message },
+                        CheckReason::Unverified { message }
+                        | CheckReason::ProcessError { message }
+                        | CheckReason::AssertionFailed { message },
                     ) => Some(message.clone()),
                     _ => None,
                 })
@@ -238,11 +273,24 @@ fn sandbox_result(id: &str, report: sandbox::SandboxReport) -> CheckResult {
         Some(SandboxReason::CommandFailed) => Some(CheckReason::NonZeroExit),
         Some(SandboxReason::TimedOut) => Some(CheckReason::TimedOut),
         Some(SandboxReason::Cancelled) => Some(CheckReason::Cancelled),
+        Some(SandboxReason::AssertionFailed) => Some(CheckReason::AssertionFailed {
+            message: report
+                .verification
+                .iter()
+                .find_map(|item| match item {
+                    Evidence::Observations { observations, .. } => observations
+                        .iter()
+                        .find(|item| !item.matched)
+                        .map(|item| item.label.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| "Assertion failed".into()),
+        }),
         Some(reason) => Some(CheckReason::ProcessError {
             message: serde_json::to_string(&reason).unwrap_or_default(),
         }),
     };
-    let mut evidence = Vec::new();
+    let mut evidence = report.verification;
     if report.container_exit_code.is_some()
         || !report.stdout.text.is_empty()
         || !report.stderr.text.is_empty()

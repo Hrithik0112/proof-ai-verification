@@ -157,6 +157,8 @@ pub struct DraftPlan {
     pub mode: Mode,
     pub repository: Option<PathBuf>,
     pub context: Option<Context>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<Server>,
     pub requirements: Requirements,
     pub checks: Vec<PlannedCheck>,
     pub unverified: Vec<Unverified>,
@@ -180,8 +182,24 @@ impl ApprovedPlan {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct DraftChecks {
+    pub server: Option<Server>,
     pub checks: Vec<PlannedCheck>,
     pub unverified: Vec<Unverified>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Server {
+    pub script: String,
+    pub port: u16,
+    pub ready_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JsonAssertion {
+    pub pointer: String,
+    pub equals: serde_json::Value,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -204,6 +222,8 @@ pub enum Action {
         path: String,
         method: Method,
         expected_status: u16,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        json_assertions: Vec<JsonAssertion>,
     },
     Browser {
         port: u16,
@@ -211,7 +231,7 @@ pub enum Action {
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Method {
     Get,
@@ -225,6 +245,7 @@ pub enum BrowserStep {
     Fill { selector: String, value: String },
     Click { selector: String },
     Reload,
+    Screenshot,
     AssertVisible { selector: String, text: String },
     AssertAbsent { selector: String, text: String },
 }
@@ -283,6 +304,18 @@ impl DraftPlan {
             .map(|item| (item.id.as_str(), item))
             .collect();
         let mut covered = BTreeSet::new();
+        if let Some(server) = &self.server
+            && (server.port == 0
+                || !local_path(&server.ready_path)
+                || !self
+                    .context
+                    .as_ref()
+                    .is_some_and(|context| context.npm_scripts.contains(&server.script)))
+        {
+            return Err(invalid(
+                "server needs a detected npm script, a nonzero port and a loopback readiness path",
+            ));
+        }
         let mut ids = BTreeSet::new();
         let mut duration = 0;
         for check in &self.checks {
@@ -312,6 +345,13 @@ impl DraftPlan {
                 covered.insert(id.as_str());
             }
             check.action.validate(self.context.as_ref())?;
+            if let Some(server) = &self.server
+                && check.action.port().is_some_and(|port| port != server.port)
+            {
+                return Err(invalid(
+                    "HTTP and browser checks must use the approved server port",
+                ));
+            }
         }
         if duration > MAX_TOTAL_SECONDS {
             return Err(invalid("total check time exceeds 600 seconds"));
@@ -337,7 +377,7 @@ impl DraftPlan {
     pub fn deferred_checks(&self) -> impl Iterator<Item = &str> {
         self.checks
             .iter()
-            .filter(|check| matches!(check.action, Action::Http { .. } | Action::Browser { .. }))
+            .filter(|check| self.server.is_none() && check.action.port().is_some())
             .map(|check| check.id.as_str())
     }
 
@@ -363,6 +403,12 @@ impl DraftPlan {
 }
 
 impl Action {
+    pub(crate) fn port(&self) -> Option<u16> {
+        match self {
+            Self::NpmScript { .. } => None,
+            Self::Http { port, .. } | Self::Browser { port, .. } => Some(*port),
+        }
+    }
     fn validate(&self, context: Option<&Context>) -> Result<(), Error> {
         match self {
             Self::NpmScript { script }
@@ -375,8 +421,17 @@ impl Action {
                 port,
                 path,
                 expected_status,
-                ..
-            } if *port > 0 && local_path(path) && (100..=599).contains(expected_status) => Ok(()),
+                method,
+                json_assertions,
+            } if *port > 0
+                && local_path(path)
+                && (200..=599).contains(expected_status)
+                && json_assertions.len() <= 12
+                && (matches!(method, Method::Get) || json_assertions.is_empty())
+                && json_assertions.iter().all(JsonAssertion::valid) =>
+            {
+                Ok(())
+            }
             Self::Browser { port, steps }
                 if *port > 0
                     && (2..=20).contains(&steps.len())
@@ -396,6 +451,24 @@ impl Action {
     }
 }
 
+impl JsonAssertion {
+    fn valid(&self) -> bool {
+        (self.pointer.is_empty() || self.pointer.starts_with('/'))
+            && self.pointer.len() <= 256
+            && !self.pointer.chars().any(char::is_control)
+            && self
+                .pointer
+                .as_bytes()
+                .iter()
+                .enumerate()
+                .all(|(index, byte)| {
+                    *byte != b'~'
+                        || matches!(self.pointer.as_bytes().get(index + 1), Some(b'0' | b'1'))
+                })
+            && serde_json::to_vec(&self.equals).is_ok_and(|bytes| bytes.len() <= 2048)
+    }
+}
+
 impl BrowserStep {
     fn valid(&self) -> bool {
         match self {
@@ -404,7 +477,7 @@ impl BrowserStep {
                 text(selector, 512) && value.len() <= 1000 && !value.contains('\0')
             }
             Self::Click { selector } => text(selector, 512),
-            Self::Reload => true,
+            Self::Reload | Self::Screenshot => true,
             Self::AssertVisible {
                 selector,
                 text: expected,

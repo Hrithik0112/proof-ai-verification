@@ -11,7 +11,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use proof_core::{Verdict, VerificationPlan};
+use proof_core::{BrowserArtifact, Verdict, VerificationPlan};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{
@@ -265,7 +265,12 @@ impl Store {
                     .as_ref()
                     .is_some_and(|digest| self.verify_snapshot(&blob, digest).is_ok())
             } else {
-                self.get(&blob, MAX_EVIDENCE).is_ok()
+                let limit = match kind.as_str() {
+                    "screenshot" => BrowserArtifact::Screenshot.limit(),
+                    "trace" => BrowserArtifact::Trace.limit(),
+                    _ => MAX_EVIDENCE,
+                };
+                self.get(&blob, limit).is_ok()
             };
             intact &= verified;
             let required = row.try_get::<Option<bool>, _>("required")?.unwrap_or(true);

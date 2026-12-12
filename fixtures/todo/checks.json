@@ -1,0 +1,33 @@
+[
+  {"id":"existing-tests","criterion_ids":["tests"],"timeout_seconds":30,
+    "action":{"type":"npm_script","script":"test"}},
+  {"id":"persistence","criterion_ids":["persist"],"timeout_seconds":40,
+    "action":{"type":"browser","port":4173,"steps":[
+      {"type":"navigate","path":"/"},
+      {"type":"fill","selector":"#todo-input","value":"Milk"},
+      {"type":"click","selector":"#add"},
+      {"type":"assert_visible","selector":"#todos .title","text":"Milk"},
+      {"type":"reload"},
+      {"type":"assert_visible","selector":"#todos .title","text":"Milk"}
+    ]}},
+  {"id":"crud","criterion_ids":["crud"],"timeout_seconds":40,
+    "action":{"type":"browser","port":4173,"steps":[
+      {"type":"navigate","path":"/"},
+      {"type":"assert_visible","selector":"#empty","text":"No todos"},
+      {"type":"fill","selector":"#todo-input","value":"Bread"},
+      {"type":"click","selector":"#add"},
+      {"type":"assert_visible","selector":"#todos .title","text":"Bread"},
+      {"type":"click","selector":"#todos .edit"},
+      {"type":"fill","selector":"#edit-input","value":"Apples"},
+      {"type":"click","selector":"#save"},
+      {"type":"assert_visible","selector":"#todos .title","text":"Apples"},
+      {"type":"screenshot"},
+      {"type":"click","selector":"#todos .delete"},
+      {"type":"assert_absent","selector":"#todos .title","text":"Apples"}
+    ]}},
+  {"id":"authorization","criterion_ids":["auth"],"timeout_seconds":20,
+    "action":{"type":"http","port":4173,"path":"/api/private","method":"get","expected_status":401,
+      "json_assertions":[{"pointer":"/error","equals":"unauthorized"}]}},
+  {"id":"redirect","criterion_ids":["redirect"],"timeout_seconds":20,
+    "action":{"type":"http","port":4173,"path":"/api/redirect","method":"get","expected_status":302}}
+]

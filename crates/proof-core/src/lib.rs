@@ -46,6 +46,7 @@ pub enum CheckReason {
     Signaled { signal: i32 },
     ProcessError { message: String },
     Unverified { message: String },
+    AssertionFailed { message: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,7 +72,62 @@ pub enum RunEvent {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Evidence {
-    Stdout { text: String, truncated: bool },
-    Stderr { text: String, truncated: bool },
-    ExitStatus { code: Option<i32> },
+    Stdout {
+        text: String,
+        truncated: bool,
+    },
+    Stderr {
+        text: String,
+        truncated: bool,
+    },
+    ExitStatus {
+        code: Option<i32>,
+    },
+    Observations {
+        verifier: VerifierKind,
+        observations: Vec<Assertion>,
+    },
+    BrowserArtifact {
+        kind: BrowserArtifact,
+        base64: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Assertion {
+    pub label: String,
+    pub expected: serde_json::Value,
+    pub actual: serde_json::Value,
+    pub matched: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerifierKind {
+    Http,
+    Browser,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserArtifact {
+    Screenshot,
+    Trace,
+}
+
+impl BrowserArtifact {
+    pub fn limit(self) -> u64 {
+        match self {
+            Self::Screenshot => 512 * 1024,
+            Self::Trace => 2 * 1024 * 1024,
+        }
+    }
+
+    pub fn valid_bytes(self, bytes: &[u8]) -> bool {
+        let signature: &[u8] = match self {
+            Self::Screenshot => b"\x89PNG\r\n\x1a\n",
+            Self::Trace => b"PK\x03\x04",
+        };
+        bytes.len() as u64 <= self.limit() && bytes.starts_with(signature)
+    }
 }

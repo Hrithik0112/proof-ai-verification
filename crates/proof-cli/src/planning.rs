@@ -140,7 +140,7 @@ pub(crate) async fn rerun(store: &Store, replay: Replay, original: i64) -> CliRe
     else {
         unreachable!("planner rerun needs a planner plan")
     };
-    if replay.runtime_identity != planner::runtime_identity() {
+    if replay.runtime_identity != planner::runtime_identity(&draft) {
         return Err(Error::RuntimeMismatch(original).into());
     }
     let approved = store.authorize_plan(draft, fetch_dependencies).await?;
@@ -197,7 +197,7 @@ async fn run_approved(
             project,
             kind: "planner",
             plan: Some(&recipe),
-            runtime_identity: &planner::runtime_identity(),
+            runtime_identity: &planner::runtime_identity(approved.draft()),
             source_sha256: identity,
             snapshot: archive,
             rerun_of: original,

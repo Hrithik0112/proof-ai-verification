@@ -1,8 +1,9 @@
-use proof_core::{Evidence, Verdict};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use proof_core::{BrowserArtifact, Evidence, Verdict, VerifierKind};
 use serde_json::{Value, json};
 
 use crate::{
-    RunReport, aggregate_required, has_process_evidence, planner::PlannedReport,
+    RunReport, aggregate_required, has_required_evidence, planner::PlannedReport,
     sandbox::SandboxReport,
 };
 
@@ -31,12 +32,14 @@ impl Store {
         id: i64,
         observation: Observation<'_>,
     ) -> Result<(Value, u8), Error> {
+        let row = self.run_row(id).await?;
+        let retain_visuals: bool = row.try_get("replayable")?;
         let (mut verdict, mut exit, mut result, checks, versions) = match observation {
             Observation::Fixtures(report) => (
                 report.verdict,
                 report.exit_code(),
                 serde_json::to_value(report)?,
-                self.fixture_checks(report)?,
+                self.fixture_checks(report, retain_visuals)?,
                 json!({}),
             ),
             Observation::Sandbox(report) => (
@@ -50,12 +53,11 @@ impl Store {
                 report.run.verdict,
                 report.run.exit_code(),
                 serde_json::to_value(report)?,
-                self.fixture_checks(&report.run)?,
-                json!({"docker_version": report.docker_version, "container_image": report.image}),
+                self.fixture_checks(&report.run, retain_visuals)?,
+                json!({"docker_version": report.docker_version, "container_image": report.image, "verifier_image": report.verifier_image}),
             ),
         };
 
-        let row = self.run_row(id).await?;
         let mut reason = None;
         if verdict == Verdict::Passed {
             let expected: Vec<(String, bool)> = sqlx::query_as(
@@ -158,7 +160,11 @@ impl Store {
         Ok((result, exit))
     }
 
-    fn fixture_checks(&self, report: &RunReport) -> Result<Vec<RecordedCheck>, Error> {
+    fn fixture_checks(
+        &self,
+        report: &RunReport,
+        retain_visuals: bool,
+    ) -> Result<Vec<RecordedCheck>, Error> {
         report
             .checks
             .iter()
@@ -166,6 +172,14 @@ impl Store {
                 let mut result = self.redactor.json(serde_json::to_value(check)?);
                 let mut evidence = Vec::new();
                 let mut evidence_json = Vec::new();
+                let sensitive_observations = check.result.evidence.iter().any(|item| match item {
+                    Evidence::Observations { observations, .. } => observations.iter().any(|assertion| {
+                        self.redactor.contains(assertion.label.as_bytes())
+                            || self.redactor.json(assertion.expected.clone()) != assertion.expected
+                            || self.redactor.json(assertion.actual.clone()) != assertion.actual
+                    }),
+                    _ => false,
+                });
                 for item in &check.result.evidence {
                     let (kind, data, rendered) = match item {
                         Evidence::Stdout { text, truncated }
@@ -186,17 +200,40 @@ impl Store {
                             let rendered = serde_json::to_value(item)?;
                             ("exit_status", serde_json::to_vec(&rendered)?, rendered)
                         }
+                        Evidence::Observations { .. } => {
+                            let rendered = self.redactor.json(serde_json::to_value(item)?);
+                            ("observations", serde_json::to_vec(&rendered)?, rendered)
+                        }
+                        Evidence::BrowserArtifact { kind, base64 } => {
+                            if !retain_visuals || sensitive_observations { continue; }
+                            let (label, media_type) = match kind {
+                                BrowserArtifact::Screenshot => ("screenshot", "image/png"),
+                                BrowserArtifact::Trace => ("trace", "application/zip"),
+                            };
+                            let data = STANDARD.decode(base64).map_err(|_| Error::CorruptArtifact(label.into()))?;
+                            if !kind.valid_bytes(&data) {
+                                return Err(Error::CorruptArtifact(label.into()));
+                            }
+                            if self.redactor.contains(&data) { continue; }
+                            let blob = self.put(&data, kind.limit())?;
+                            evidence_json.push(json!({"type":"browser_artifact", "kind":label, "media_type":media_type,
+                                "bytes":blob.bytes, "sha256":blob.sha256, "path":blob.relative_path()}));
+                            evidence.push((label, blob));
+                            continue;
+                        }
                     };
                     evidence.push((kind, self.put(&data, MAX_EVIDENCE)?));
                     evidence_json.push(rendered);
                 }
                 result["evidence"] = json!(evidence_json);
+                let browser = check.result.evidence.iter().any(|item| matches!(item, Evidence::Observations { verifier: VerifierKind::Browser, .. }));
+                let artifacts_retained = !browser || ["screenshot", "trace"].into_iter().all(|kind| evidence.iter().any(|(label, _)| *label == kind));
                 Ok(RecordedCheck {
                     key: check.result.check_id.clone(),
                     required: check.required,
                     verdict: check.result.verdict,
                     result,
-                    observed: has_process_evidence(&check.result.evidence),
+                    observed: has_required_evidence(&check.result.evidence) && artifacts_retained,
                     evidence,
                 })
             })

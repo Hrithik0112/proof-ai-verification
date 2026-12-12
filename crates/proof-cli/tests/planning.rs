@@ -199,7 +199,7 @@ fn exact_plan_approval_and_unverified_coverage_survive_restart() {
         run["criteria"][0]["reason"]
             .as_str()
             .unwrap()
-            .contains("unavailable until P6")
+            .contains("needs approved server settings")
     );
     assert_eq!(run["criteria"][1]["reason"], "No latency target");
 

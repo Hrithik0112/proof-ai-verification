@@ -1,6 +1,7 @@
 //! Disposable Docker execution of source snapshots and independent readiness probes.
 
 mod docker;
+mod verification;
 
 use std::{
     fs,
@@ -10,13 +11,18 @@ use std::{
     time::Duration,
 };
 
-use proof_core::Verdict;
+use proof_core::{Evidence, Verdict};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::time::Instant;
 
-use crate::repository::{Repository, Snapshot};
+use crate::{
+    planner::Action,
+    repository::{Repository, Snapshot},
+};
 use docker::{Docker, State, prepare_directory, read_only_mount};
+use verification::Controller;
+pub(crate) use verification::runtime_fingerprint;
 
 pub(crate) const INPUT_LIMIT: u64 = 128 * 1024 * 1024;
 const MANIFEST_LIMIT: u64 = 8 * 1024 * 1024;
@@ -58,6 +64,10 @@ pub struct SandboxReport {
     pub stdout: SandboxLog,
     pub stderr: SandboxLog,
     pub cleanup_errors: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub verification: Vec<Evidence>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verifier_image: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -76,6 +86,7 @@ pub enum SandboxReason {
     Cancelled,
     CleanupFailed,
     MissingEvidence,
+    AssertionFailed,
 }
 
 impl SandboxReport {
@@ -92,6 +103,8 @@ impl SandboxReport {
             stdout: SandboxLog::default(),
             stderr: SandboxLog::default(),
             cleanup_errors: Vec::new(),
+            verification: Vec::new(),
+            verifier_image: None,
         }
     }
 
@@ -118,7 +131,11 @@ impl SandboxReport {
             });
         self.verdict = match reason {
             None => Verdict::Passed,
-            Some(SandboxReason::CommandFailed | SandboxReason::ServerExited) => Verdict::Failed,
+            Some(
+                SandboxReason::CommandFailed
+                | SandboxReason::ServerExited
+                | SandboxReason::AssertionFailed,
+            ) => Verdict::Failed,
             Some(
                 SandboxReason::OutOfMemory
                 | SandboxReason::TimedOut
@@ -166,7 +183,7 @@ pub async fn run(
     request: &SandboxRequest,
     cancellation: impl Future<Output = ()>,
 ) -> SandboxReport {
-    run_inner(request, None, cancellation).await
+    run_inner(request, None, None, cancellation).await
 }
 
 pub async fn run_snapshot(
@@ -174,12 +191,22 @@ pub async fn run_snapshot(
     staged: Result<(&Path, &Snapshot)>,
     cancellation: impl Future<Output = ()>,
 ) -> SandboxReport {
-    run_inner(request, Some(staged), cancellation).await
+    run_inner(request, Some(staged), None, cancellation).await
+}
+
+pub(crate) async fn verify_snapshot(
+    request: &SandboxRequest,
+    staged: (&Path, &Snapshot),
+    action: &Action,
+    cancellation: impl Future<Output = ()>,
+) -> SandboxReport {
+    run_inner(request, Some(Ok(staged)), Some(action), cancellation).await
 }
 
 async fn run_inner(
     request: &SandboxRequest,
     staged: Option<Result<(&Path, &Snapshot)>>,
+    verification: Option<&Action>,
     cancellation: impl Future<Output = ()>,
 ) -> SandboxReport {
     let started = Instant::now();
@@ -188,7 +215,7 @@ async fn run_inner(
         deadline: started + request.timeout.min(Duration::from_secs(900)),
         cancellation: Box::pin(cancellation),
     };
-    let result = execute(request, staged, &mut budget, &mut report).await;
+    let result = execute(request, staged, verification, &mut budget, &mut report).await;
     report.finish(started, result);
     report
 }
@@ -198,6 +225,7 @@ type Result<T, E = SandboxReason> = std::result::Result<T, E>;
 async fn execute<F: Future<Output = ()>>(
     request: &SandboxRequest,
     staged: Option<Result<(&Path, &Snapshot)>>,
+    verification: Option<&Action>,
     budget: &mut Budget<F>,
     report: &mut SandboxReport,
 ) -> Result<()> {
@@ -234,6 +262,13 @@ async fn execute<F: Future<Output = ()>>(
         });
     }
     budget.check().await?;
+    let controller = if let Some(action) = verification {
+        let controller = Controller::prepare(&docker, action).await?;
+        report.verifier_image = Some(controller.image.clone());
+        Some(controller)
+    } else {
+        None
+    };
     let path = stage.join("snapshot");
     let captured;
     let (path, snapshot) = if let Some(staged) = staged {
@@ -257,7 +292,7 @@ async fn execute<F: Future<Output = ()>>(
         target: None,
     };
     let result = session
-        .execute(request, budget, &source, &stage, report)
+        .execute(request, budget, &source, &stage, report, controller)
         .await;
     let log_result = session.logs(report).await;
     session.cleanup(&mut report.cleanup_errors).await;
@@ -349,6 +384,7 @@ impl Session {
         source: &Path,
         stage: &Path,
         report: &mut SandboxReport,
+        controller: Option<Controller<'_>>,
     ) -> Result<()> {
         budget.check().await?;
         let mut mounts = vec![read_only_mount(source, "/proof-input").map_err(container_error)?];
@@ -362,6 +398,7 @@ impl Session {
         let app = self
             .create(Container {
                 role: "app",
+                image: image(),
                 network: "none",
                 entrypoint: "/bin/sh",
                 mounts: &mounts,
@@ -378,7 +415,19 @@ impl Session {
         self.start(&app).await?;
         budget.check().await?;
         if let Some(readiness) = &request.readiness {
-            self.ready(&app, readiness, budget, report).await
+            self.ready(&app, readiness, budget, report)
+                .await
+                .map_err(|reason| {
+                    if controller.is_some() && matches!(reason, SandboxReason::ServerExited) {
+                        container_error("application exited before readiness")
+                    } else {
+                        reason
+                    }
+                })?;
+            if let Some(controller) = controller {
+                self.verify(&app, controller, budget, report).await?;
+            }
+            Ok(())
         } else {
             budget.wait(self.wait(&app)).await?;
             let state = self.docker.state(&app).await.map_err(container_error)?;
@@ -434,6 +483,7 @@ impl Session {
         let probe = self
             .create(Container {
                 role: "probe",
+                image: image(),
                 network: &format!("container:{app}"),
                 entrypoint: "/usr/local/bin/node",
                 mounts: &[],
@@ -508,6 +558,7 @@ impl Session {
         let id = self
             .create(Container {
                 role: "fetch",
+                image: image(),
                 network: "bridge",
                 entrypoint: "/bin/sh",
                 mounts: &[mount],
@@ -614,6 +665,7 @@ impl Session {
 
 struct Container<'a> {
     role: &'a str,
+    image: &'a str,
     network: &'a str,
     entrypoint: &'a str,
     mounts: &'a [String],
@@ -673,7 +725,7 @@ impl Container<'_> {
         for mount in self.mounts {
             args.extend(["--mount".into(), mount.clone()]);
         }
-        args.push(image().into());
+        args.push(self.image.into());
         args.extend(self.command);
         args
     }
@@ -782,7 +834,7 @@ esac
         };
 
         let result = session
-            .execute(&request, &mut budget, source, source, &mut report)
+            .execute(&request, &mut budget, source, source, &mut report, None)
             .await;
         assert!(matches!(result, Err(SandboxReason::Cancelled)));
         session.logs(&mut report).await.unwrap();

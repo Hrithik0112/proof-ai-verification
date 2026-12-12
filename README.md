@@ -177,9 +177,52 @@ Pre-implementation planning can run with only requirements. Use `--repo PATH
 context includes framework and package manager names and eligible npm script
 names. Repo paths, file contents, and script bodies stay local.
 
-Approved npm checks run against committed source in the P3 sandbox. To enable
-the separate public npm dependency fetch step, pass `--fetch-deps` to both plan
-approval and execution. Draft HTTP and browser checks report their criteria as
-unverified until P6 supplies the verifiers. Ambiguous or unsupported criteria
-carry an explicit reason. Approved runs are available through `history`, `report`,
-and `rerun`.
+Approved npm checks run against committed source in the sandbox. To enable the
+separate public npm dependency fetch step, pass `--fetch-deps` to both plan approval
+and execution. Ambiguous or unsupported criteria carry an explicit reason.
+Approved runs are available through `history`, `report`, and `rerun`.
+
+## Verify HTTP and browser behavior
+
+Add a `server` to the plan before approval, with a detected npm `script`, its
+`port`, and a loopback `ready_path`. Proof runs the script with `PORT` set to
+the approved port. The script must listen on `127.0.0.1`. Each behavior check
+starts a fresh server and waits for readiness. Plans without server settings
+keep their HTTP and browser checks unverified.
+
+```json
+{
+  "server": { "script": "start", "port": 4173, "ready_path": "/health" },
+  "action": {
+    "type": "http",
+    "port": 4173,
+    "path": "/api/private",
+    "method": "get",
+    "expected_status": 401,
+    "json_assertions": [{ "pointer": "/error", "equals": "unauthorized" }]
+  }
+}
+```
+
+HTTP checks support GET and HEAD on the approved loopback port. GET can compare
+JSON values by pointer. The checker records the original response status and
+does not follow redirects.
+
+For browser checks, prepare the pinned Playwright sidecar once.
+
+```sh
+docker build -t proof-playwright:1.66.0 docker/playwright
+cargo test --locked -p proof-cli --test behavior -- --include-ignored
+```
+
+Browser checks can navigate, fill inputs, click, reload, take screenshots, and
+assert visible or absent text. The verifier shares the app's loopback network
+but has its own filesystem and process namespace. Chromium uses that container
+as its isolation boundary. Reports include expected and actual observations and
+references to bounded PNG screenshots and Playwright trace ZIPs in the local store.
+Trace and screenshot files may contain captured app content.
+
+The [todo fixture checks](fixtures/todo/checks.json) exercise CRUD, reload
+persistence, an unauthenticated API request, and a redirect. The integration
+test runs the same approved plan against a working fixture and a variant whose
+existing test suite passes while the independent reload check fails.
