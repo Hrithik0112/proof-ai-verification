@@ -1,0 +1,11 @@
+[[checks]]
+id = "passing-fixture"
+required = true
+timeout_seconds = 5
+action = { type = "process", executable = "/bin/sh", args = ["fixtures/passing/check.sh"] }
+
+[[checks]]
+id = "failing-fixture"
+required = true
+timeout_seconds = 5
+action = { type = "process", executable = "/bin/sh", args = ["fixtures/failing/check.sh"] }
