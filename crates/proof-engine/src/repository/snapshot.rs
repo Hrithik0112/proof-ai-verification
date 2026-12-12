@@ -6,12 +6,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{Repository, RepositoryError, git, relative_path};
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Snapshot {
     pub schema_version: u32,
     pub base_commit: Option<String>,
@@ -20,12 +20,24 @@ pub struct Snapshot {
     pub files: Vec<SnapshotFile>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct SnapshotFile {
     pub path: PathBuf,
     pub bytes: u64,
     pub executable: bool,
     pub sha256: String,
+}
+
+impl Snapshot {
+    pub(crate) fn digest(
+        schema_version: u32,
+        files: &[SnapshotFile],
+    ) -> Result<String, serde_json::Error> {
+        Ok(format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&(schema_version, files))?)
+        ))
+    }
 }
 
 enum Source {
@@ -74,12 +86,11 @@ impl Repository {
         }
 
         let schema_version = 1;
-        let manifest_bytes =
-            serde_json::to_vec(&(schema_version, &files)).map_err(RepositoryError::Manifest)?;
         let snapshot = Snapshot {
             schema_version,
             base_commit: self.head.clone(),
-            source_sha256: format!("{:x}", Sha256::digest(manifest_bytes)),
+            source_sha256: Snapshot::digest(schema_version, &files)
+                .map_err(RepositoryError::Manifest)?,
             worktree_paths: selections.into_iter().collect(),
             files,
         };

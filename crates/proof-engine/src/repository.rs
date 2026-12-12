@@ -294,7 +294,7 @@ fn detect_manager(
     }
 }
 
-fn relative_path(path: &Path) -> Result<PathBuf, RepositoryError> {
+pub(crate) fn relative_path(path: &Path) -> Result<PathBuf, RepositoryError> {
     if path.as_os_str().is_empty()
         || path.to_str().is_none()
         || path

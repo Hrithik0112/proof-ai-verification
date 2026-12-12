@@ -9,9 +9,10 @@ use std::{
 use clap::{Args, Parser, Subcommand};
 use proof_engine::repository::Repository;
 use proof_engine::sandbox::{self, Readiness, SandboxRequest};
-use proof_engine::{PreparedPlan, RunError, RunReport};
 use serde::Serialize;
-use tokio::signal::unix::{SignalKind, signal};
+
+mod run_history;
+use run_history::Persistence;
 
 #[derive(Parser)]
 #[command(
@@ -20,6 +21,8 @@ use tokio::signal::unix::{SignalKind, signal};
     about = "Local verification for AI coding agents"
 )]
 struct Cli {
+    #[command(flatten)]
+    persistence: Persistence,
     #[command(subcommand)]
     command: Commands,
 }
@@ -55,6 +58,24 @@ enum Commands {
         #[command(subcommand)]
         command: SandboxCommand,
     },
+    /// List runs in the local history.
+    History {
+        #[arg(long, default_value_t = 25, value_parser = clap::value_parser!(u32).range(1..=1000))]
+        limit: u32,
+    },
+    /// Export a stored run, including evidence integrity.
+    Report {
+        run_id: i64,
+        #[arg(long, value_enum, default_value = "json")]
+        format: OutputFormat,
+    },
+    /// Rerun a recorded plan against its original source.
+    Rerun { run_id: i64 },
+}
+
+#[derive(Clone, clap::ValueEnum)]
+enum OutputFormat {
+    Json,
 }
 
 #[derive(Subcommand)]
@@ -94,9 +115,14 @@ struct SandboxArgs {
     command: Vec<String>,
 }
 
-fn main() -> ExitCode {
-    let result = match Cli::parse().command {
-        Commands::Run { plan } => run_command(plan),
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> ExitCode {
+    let Cli {
+        command,
+        persistence,
+    } = Cli::parse();
+    let result = match command {
+        Commands::Run { plan } => run_history::run_command(&persistence, &plan).await,
         Commands::Inspect { repo, command } => inspect(repo, command),
         Commands::Snapshot {
             repo,
@@ -106,7 +132,13 @@ fn main() -> ExitCode {
             write_json(&Repository::discover(&repo)?.snapshot(&output, &include)?)?;
             Ok(0)
         })(),
-        Commands::Sandbox { command } => sandbox_command(command),
+        Commands::Sandbox { command } => sandbox_command(&persistence, command).await,
+        Commands::History { limit } => run_history::history(&persistence, limit).await,
+        Commands::Report {
+            run_id,
+            format: OutputFormat::Json,
+        } => run_history::report(&persistence, run_id).await,
+        Commands::Rerun { run_id } => run_history::rerun(&persistence, run_id).await,
     };
     match result {
         Ok(code) => ExitCode::from(code),
@@ -117,7 +149,10 @@ fn main() -> ExitCode {
     }
 }
 
-fn sandbox_command(command: SandboxCommand) -> Result<u8, Box<dyn std::error::Error>> {
+async fn sandbox_command(
+    persistence: &Persistence,
+    command: SandboxCommand,
+) -> Result<u8, Box<dyn std::error::Error>> {
     let (args, readiness) = match command {
         SandboxCommand::Image => {
             writeln!(io::stdout().lock(), "{}", sandbox::image())?;
@@ -145,30 +180,7 @@ fn sandbox_command(command: SandboxCommand) -> Result<u8, Box<dyn std::error::Er
         socket: args.socket,
         readiness,
     };
-    let report = run_sandbox(&request)?;
-    write_json(&report)?;
-    Ok(report.exit_code())
-}
-
-#[tokio::main(flavor = "current_thread")]
-async fn run_sandbox(request: &SandboxRequest) -> io::Result<sandbox::SandboxReport> {
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    Ok(sandbox::run(request, async {
-        interrupt.recv().await;
-    })
-    .await)
-}
-
-fn run_command(plan: PathBuf) -> Result<u8, Box<dyn std::error::Error>> {
-    let report = match PreparedPlan::load(&plan) {
-        Ok(plan) => run_plan(&plan),
-        Err(error) => RunReport::blocked(RunError::InvalidPlan {
-            message: error.to_string(),
-        }),
-    };
-
-    write_json(&report)?;
-    Ok(report.exit_code())
+    run_history::sandbox_command(persistence, request).await
 }
 
 fn write_json(value: &impl Serialize) -> io::Result<()> {
@@ -217,20 +229,4 @@ fn parse_command_override(value: &str) -> Result<CommandOverride, String> {
         name: name.into(),
         args,
     })
-}
-
-#[tokio::main(flavor = "current_thread")]
-async fn run_plan(plan: &PreparedPlan) -> RunReport {
-    let mut interrupt = match signal(SignalKind::interrupt()) {
-        Ok(interrupt) => interrupt,
-        Err(error) => {
-            return RunReport::blocked(RunError::SignalHandler {
-                message: error.to_string(),
-            });
-        }
-    };
-    proof_engine::run(plan, async {
-        interrupt.recv().await;
-    })
-    .await
 }

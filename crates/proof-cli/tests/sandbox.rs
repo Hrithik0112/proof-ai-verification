@@ -10,9 +10,12 @@ use std::{
 use serde_json::Value;
 use tempfile::TempDir;
 
-fn proof() -> Command {
+fn proof(store: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_proof"));
-    command.arg("sandbox");
+    command
+        .arg("--store")
+        .arg(store.join("proof-store"))
+        .arg("sandbox");
     command
 }
 
@@ -30,7 +33,7 @@ fn report(output: Output, code: i32) -> Value {
 #[test]
 fn missing_local_docker_socket_is_blocked() {
     let temp = TempDir::new().unwrap();
-    let output = proof()
+    let output = proof(temp.path())
         .current_dir(temp.path())
         .args(["run", "--socket"])
         .arg(temp.path().join("missing.sock"))
@@ -45,8 +48,9 @@ fn missing_local_docker_socket_is_blocked() {
 
 #[test]
 fn sandbox_rejects_nonlocal_readiness_paths() {
+    let temp = TempDir::new().unwrap();
     let result = report(
-        proof()
+        proof(temp.path())
             .args([
                 "serve",
                 "--port",
@@ -87,7 +91,7 @@ fn docker_isolates_the_build_and_cleans_up_after_every_outcome() {
     git(&root, &["commit", "--quiet", "-m", "fixture"]);
 
     let initial = containers(false);
-    let output = proof()
+    let output = proof(temp.path())
         .current_dir(&root)
         .env("PROOF_HOST_SECRET", "fixture-value")
         .args(["run", "--fetch-deps", "--", "npm", "run", "build", "--"])
@@ -107,7 +111,7 @@ fn docker_isolates_the_build_and_cleans_up_after_every_outcome() {
     assert_eq!(fs::read_to_string(&host_file).unwrap(), "host-only");
     assert_eq!(containers(false), initial);
 
-    let output = proof()
+    let output = proof(temp.path())
         .current_dir(&root)
         .args([
             "serve",
@@ -125,7 +129,7 @@ fn docker_isolates_the_build_and_cleans_up_after_every_outcome() {
     assert_eq!(result["ready"], true);
     assert_eq!(containers(false), initial);
 
-    let output = proof()
+    let output = proof(temp.path())
         .current_dir(&root)
         .args([
             "run",
@@ -142,7 +146,7 @@ fn docker_isolates_the_build_and_cleans_up_after_every_outcome() {
     assert_eq!(result["stdout"]["text"].as_str().unwrap().len(), 65536);
     assert_eq!(containers(false), initial);
 
-    let output = proof()
+    let output = proof(temp.path())
         .current_dir(&root)
         .args([
             "serve",
@@ -164,7 +168,7 @@ fn docker_isolates_the_build_and_cleans_up_after_every_outcome() {
     assert_eq!(containers(false), initial);
 
     let running = containers(true);
-    let child = proof()
+    let child = proof(temp.path())
         .current_dir(&root)
         .args([
             "run",

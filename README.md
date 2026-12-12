@@ -119,3 +119,33 @@ Run the Docker-backed integration test after pulling the image.
 ```sh
 cargo test --locked -p proof-cli --test sandbox -- --include-ignored
 ```
+
+## Run history and evidence
+
+Fixture and sandbox runs record a local run ID and write to SQLite. On macOS
+the default store is `~/Library/Application Support/Proof`. On Linux it is
+`$XDG_DATA_HOME/proof` or `~/.local/share/proof`. Use `--store` or `PROOF_STORE` to
+select another private directory.
+
+```sh
+./target/debug/proof history --limit 10
+./target/debug/proof report 1 --format json
+./target/debug/proof rerun 1
+```
+
+History lists recorded outcomes. A run interrupted before finalization stays
+inconclusive. The JSON export checks each artifact against its SHA-256 hash and
+includes check results, plan and source identities, command arguments, environment
+metadata, and run events. Evidence paths are relative to the store. A report with
+damaged or missing evidence exits `2`. If required evidence is affected, the report
+downgrades a recorded pass to inconclusive.
+
+Reruns use the stored plan and the same built-in fixture bytes or archived source
+snapshot. A sandbox rerun verifies every archived file before execution and uses the
+original image and dependency-fetch settings. Each rerun creates a new record that
+links back to the original run.
+
+Proof redacts known credential environment values from saved logs and metadata.
+Use `--redact-env NAME` for additional variables. A plan or snapshot containing a
+known sensitive value is unavailable for exact replay, and a run that cannot retain
+its plan or source cannot produce a stored passing verdict.
