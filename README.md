@@ -78,3 +78,44 @@ Snapshots exclude symlinks, submodule contents, dependency directories, and comm
 credential paths such as `.env*`, `.npmrc`, and private-key extensions. Explicitly
 selected untracked files must also pass Git's ignore rules. For secrets stored in
 arbitrary tracked files, review the source paths before sharing a snapshot.
+
+## Run a snapshot in Docker
+
+Start a local Docker Engine or Docker Desktop and load the pinned Node 22 image.
+Proof checks for a Linux daemon with CPU, memory, swap and PID limits and seccomp.
+
+```sh
+docker pull "$(./target/debug/proof sandbox image)"
+./target/debug/proof sandbox run --repo /path/to/project --fetch-deps -- npm run build
+./target/debug/proof sandbox serve --repo /path/to/project \
+  --fetch-deps --port 4173 --ready-path /health -- npm run start
+```
+
+Both commands take a P2 source snapshot, with an optional `--include` for each
+selected worktree path. Proof copies the staged source from a read-only mount into
+an ephemeral workspace. Each container runs as UID 1000 with a read-only root,
+dropped capabilities, one CPU, 1 GiB of memory, 128 process slots, and a 512 MiB
+workspace. The runner stages at most 128 MiB of source. The Docker socket, host
+credential directories, and host environment variables stay outside the
+container. Use `--socket` to point Proof at a local Unix socket in a different
+location.
+
+The target runs with loopback-only networking. `--fetch-deps` explicitly starts
+a separate, networked container with only `package.json` and `package-lock.json`.
+It installs locked public npm dependencies with lifecycle scripts disabled and
+exports a dependency archive into the offline run. Fetch accepts npm lockfile
+versions 2 and 3 with registry dependencies and integrity hashes. Workspaces,
+overrides, and private registries are outside this fetch mode's scope.
+
+`sandbox serve` checks for a 2xx response on the specified loopback port and path
+from a separate container that shares the target's network namespace. It then
+removes both containers. Ctrl-C and the configurable `--timeout-seconds` also
+trigger cleanup. The JSON report includes the snapshot digest, verdict, bounded
+logs, and cleanup errors. An unavailable Docker daemon or missing pinned image
+produces a blocked report and exit code `2`.
+
+Run the Docker-backed integration test after pulling the image.
+
+```sh
+cargo test --locked -p proof-cli --test sandbox -- --include-ignored
+```

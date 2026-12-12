@@ -3,10 +3,12 @@ use std::{
     io::{self, Write},
     path::PathBuf,
     process::ExitCode,
+    time::Duration,
 };
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use proof_engine::repository::Repository;
+use proof_engine::sandbox::{self, Readiness, SandboxRequest};
 use proof_engine::{PreparedPlan, RunError, RunReport};
 use serde::Serialize;
 use tokio::signal::unix::{SignalKind, signal};
@@ -48,6 +50,48 @@ enum Commands {
         #[arg(long)]
         include: Vec<PathBuf>,
     },
+    /// Run a source snapshot inside local Docker.
+    Sandbox {
+        #[command(subcommand)]
+        command: SandboxCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum SandboxCommand {
+    /// Print the pinned runner image reference.
+    Image,
+    /// Run a command to completion in an offline container.
+    Run(SandboxArgs),
+    /// Start a server and check readiness using a separate container.
+    Serve {
+        #[command(flatten)]
+        runner: SandboxArgs,
+        #[arg(long)]
+        port: u16,
+        #[arg(long, default_value = "/")]
+        ready_path: String,
+    },
+}
+
+#[derive(Args)]
+struct SandboxArgs {
+    #[arg(long, default_value = ".")]
+    repo: PathBuf,
+    /// Include a repository-relative worktree file or tracked deletion.
+    #[arg(long)]
+    include: Vec<PathBuf>,
+    #[arg(long, default_value_t = 120, value_parser = clap::value_parser!(u64).range(1..=900))]
+    timeout_seconds: u64,
+    /// Fetch locked public npm dependencies in a separate container before running offline.
+    #[arg(long)]
+    fetch_deps: bool,
+    /// Absolute path to a local Docker Unix socket.
+    #[arg(long)]
+    socket: Option<PathBuf>,
+    /// Executable and arguments to run inside the container.
+    #[arg(last = true, required = true, num_args = 1..)]
+    command: Vec<String>,
 }
 
 fn main() -> ExitCode {
@@ -62,6 +106,7 @@ fn main() -> ExitCode {
             write_json(&Repository::discover(&repo)?.snapshot(&output, &include)?)?;
             Ok(0)
         })(),
+        Commands::Sandbox { command } => sandbox_command(command),
     };
     match result {
         Ok(code) => ExitCode::from(code),
@@ -70,6 +115,48 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+fn sandbox_command(command: SandboxCommand) -> Result<u8, Box<dyn std::error::Error>> {
+    let (args, readiness) = match command {
+        SandboxCommand::Image => {
+            writeln!(io::stdout().lock(), "{}", sandbox::image())?;
+            return Ok(0);
+        }
+        SandboxCommand::Run(args) => (args, None),
+        SandboxCommand::Serve {
+            runner,
+            port,
+            ready_path,
+        } => (
+            runner,
+            Some(Readiness {
+                port,
+                path: ready_path,
+            }),
+        ),
+    };
+    let request = SandboxRequest {
+        repo: args.repo,
+        include: args.include,
+        command: args.command,
+        timeout: Duration::from_secs(args.timeout_seconds),
+        fetch_dependencies: args.fetch_deps,
+        socket: args.socket,
+        readiness,
+    };
+    let report = run_sandbox(&request)?;
+    write_json(&report)?;
+    Ok(report.exit_code())
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn run_sandbox(request: &SandboxRequest) -> io::Result<sandbox::SandboxReport> {
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    Ok(sandbox::run(request, async {
+        interrupt.recv().await;
+    })
+    .await)
 }
 
 fn run_command(plan: PathBuf) -> Result<u8, Box<dyn std::error::Error>> {
