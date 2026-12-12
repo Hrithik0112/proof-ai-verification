@@ -7,6 +7,7 @@ edition.workspace = true
 aho-corasick = "1"
 libc = "0.2"
 proof-core.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rustix = { version = "1", features = ["fs"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -17,3 +18,6 @@ thiserror.workspace = true
 tokio.workspace = true
 toml = "0.9"
 tracing.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"

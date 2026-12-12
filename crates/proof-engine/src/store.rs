@@ -1,5 +1,6 @@
 //! Local run history and content-addressed evidence.
 
+mod approvals;
 mod artifacts;
 mod record;
 
@@ -19,7 +20,7 @@ use sqlx::{
 };
 use thiserror::Error;
 
-use crate::sandbox::SandboxRequest;
+use crate::{planner::DraftPlan, sandbox::SandboxRequest};
 pub use artifacts::Blob;
 use artifacts::{MAX_EVIDENCE, Redactor, private_directory, sha256, valid_digest};
 pub use record::Observation;
@@ -36,6 +37,12 @@ pub enum Error {
     Json(#[from] serde_json::Error),
     #[error(transparent)]
     Repository(#[from] crate::repository::RepositoryError),
+    #[error(transparent)]
+    Planner(#[from] crate::planner::Error),
+    #[error("these requirements need approval; use proof approve --requirements")]
+    RequirementsUnapproved,
+    #[error("this plan and dependency-fetch setting need approval; use proof approve --plan")]
+    PlanUnapproved,
     #[error("store requires a private directory: {0}")]
     UnsafeDirectory(PathBuf),
     #[error("store schema version {0} is unsupported")]
@@ -65,6 +72,20 @@ pub struct Store {
 pub enum StoredPlan {
     Fixtures(VerificationPlan),
     Sandbox(SandboxRequest),
+    Planner {
+        draft: DraftPlan,
+        fetch_dependencies: bool,
+    },
+}
+
+impl StoredPlan {
+    fn needs_snapshot(&self) -> bool {
+        match self {
+            Self::Fixtures(_) => false,
+            Self::Sandbox(_) => true,
+            Self::Planner { draft, .. } => draft.repository.is_some(),
+        }
+    }
 }
 
 pub struct NewRun<'a> {
@@ -114,14 +135,18 @@ impl Store {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(&mut *tx)
             .await?;
-        match version {
-            0 => {
-                sqlx::raw_sql(include_str!("store/001.sql"))
-                    .execute(&mut *tx)
-                    .await?;
-            }
-            1 => {}
-            other => return Err(Error::Schema(other)),
+        if !(0..=2).contains(&version) {
+            return Err(Error::Schema(version));
+        }
+        if version == 0 {
+            sqlx::raw_sql(include_str!("store/001.sql"))
+                .execute(&mut *tx)
+                .await?;
+        }
+        if version <= 1 {
+            sqlx::raw_sql(include_str!("store/002.sql"))
+                .execute(&mut *tx)
+                .await?;
         }
         tx.commit().await?;
         Ok(Self {
@@ -143,7 +168,9 @@ impl Store {
         let replayable = plan.is_some()
             && plan == redacted
             && input.source_sha256.is_some()
-            && (input.kind == "fixtures" || input.snapshot.is_some());
+            && input
+                .plan
+                .is_some_and(|plan| !plan.needs_snapshot() || input.snapshot.is_some());
         let metadata = json!({"proof_version": env!("CARGO_PKG_VERSION"), "host_os": std::env::consts::OS, "host_arch": std::env::consts::ARCH});
         let started = unix_ms();
         let mut tx = self.pool.begin().await?;
@@ -165,18 +192,19 @@ impl Store {
         .bind(&plan_hash)
         .fetch_one(&mut *tx)
         .await?;
-        let requirements: Vec<(&str, bool)> = match input.plan {
+        let requirements: Vec<(String, bool)> = match input.plan {
             Some(StoredPlan::Fixtures(plan)) => plan
                 .checks
                 .iter()
-                .map(|check| (check.id.as_str(), check.required))
+                .map(|check| (check.id.clone(), check.required))
                 .collect(),
-            Some(StoredPlan::Sandbox(_)) => vec![("sandbox", true)],
+            Some(StoredPlan::Sandbox(_)) => vec![("sandbox".into(), true)],
+            Some(StoredPlan::Planner { draft, .. }) => draft.check_definitions(),
             None => Vec::new(),
         };
         for (position, (key, required)) in requirements.into_iter().enumerate() {
             sqlx::query("INSERT INTO requirements (task_id, position, check_key, required) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING")
-                .bind(task).bind(position as i64).bind(self.redactor.text(key)).bind(required).execute(&mut *tx).await?;
+                .bind(task).bind(position as i64).bind(self.redactor.text(&key)).bind(required).execute(&mut *tx).await?;
         }
         let run = sqlx::query("INSERT INTO runs (task_id, rerun_of, started_at_ms, plan_json, replayable, runtime_identity, source_sha256, metadata_json, evidence_count) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
             .bind(task).bind(input.rerun_of).bind(started).bind(redacted.map(|plan| plan.to_string())).bind(replayable)
@@ -291,7 +319,7 @@ impl Store {
             .try_get::<Option<String>, _>("source_sha256")?
             .ok_or(Error::ReplayUnavailable(id))?;
         let plan = serde_json::from_str::<StoredPlan>(&encoded)?;
-        let snapshot = if matches!(plan, StoredPlan::Sandbox(_)) {
+        let snapshot = if plan.needs_snapshot() {
             let row = sqlx::query(
                 "SELECT sha256, bytes FROM evidence WHERE run_id = ? AND kind = 'source_manifest'",
             )

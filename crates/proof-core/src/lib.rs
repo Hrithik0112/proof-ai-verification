@@ -45,6 +45,7 @@ pub enum CheckReason {
     NotRun,
     Signaled { signal: i32 },
     ProcessError { message: String },
+    Unverified { message: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

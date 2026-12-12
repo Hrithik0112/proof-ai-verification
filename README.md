@@ -149,3 +149,37 @@ Proof redacts known credential environment values from saved logs and metadata.
 Use `--redact-env NAME` for additional variables. A plan or snapshot containing a
 known sensitive value is unavailable for exact replay, and a run that cannot retain
 its plan or source cannot produce a stored passing verdict.
+
+## Plan checks from a specification
+
+Proof uses the OpenAI Responses API with structured outputs. On macOS, save an
+API key to Keychain through the hidden prompt.
+
+```sh
+proof provider set-key
+proof requirements --spec fixtures/planner/todo.md
+proof requirements --spec fixtures/planner/todo.md --send "$REQUIREMENTS_PREVIEW_SHA" > requirements.json
+proof approve --requirements requirements.json
+proof plan --requirements requirements.json
+proof plan --requirements requirements.json --send "$PLAN_PREVIEW_SHA" > plan.json
+proof approve --plan plan.json
+proof run --approved-plan plan.json
+```
+
+Preview commands work offline and print the exact request for review. Use the
+preview's `sha256` in the matching send command. Changes
+to the specification, criteria, planning mode, or shared metadata require a new
+preview digest. Edit the requirements and plan as JSON before approving each one.
+Editing an approved document requires approving its new digest.
+
+Pre-implementation planning can run with only requirements. Use `--repo PATH
+--mode retrospective` to review checks for an existing project. Repository
+context includes framework and package manager names and eligible npm script
+names. Repo paths, file contents, and script bodies stay local.
+
+Approved npm checks run against committed source in the P3 sandbox. To enable
+the separate public npm dependency fetch step, pass `--fetch-deps` to both plan
+approval and execution. Draft HTTP and browser checks report their criteria as
+unverified until P6 supplies the verifiers. Ambiguous or unsupported criteria
+carry an explicit reason. Approved runs are available through `history`, `report`,
+and `rerun`.

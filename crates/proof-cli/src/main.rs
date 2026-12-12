@@ -11,6 +11,7 @@ use proof_engine::repository::Repository;
 use proof_engine::sandbox::{self, Readiness, SandboxRequest};
 use serde::Serialize;
 
+mod planning;
 mod run_history;
 use run_history::Persistence;
 
@@ -29,10 +30,57 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Execute a TOML or JSON plan against the built-in fixtures.
+    /// Execute an approved plan or a built-in fixture plan.
     Run {
+        #[arg(
+            long,
+            required_unless_present = "approved_plan",
+            conflicts_with = "approved_plan"
+        )]
+        plan: Option<PathBuf>,
+        #[arg(long, required_unless_present = "plan", conflicts_with = "plan")]
+        approved_plan: Option<PathBuf>,
+        #[arg(long, requires = "approved_plan")]
+        fetch_deps: bool,
+    },
+    /// Preview or extract acceptance criteria from a specification.
+    Requirements {
         #[arg(long)]
-        plan: PathBuf,
+        spec: PathBuf,
+        /// Authorize sending the request with this preview digest.
+        #[arg(long)]
+        send: Option<String>,
+    },
+    /// Preview or draft checks for approved acceptance criteria.
+    Plan {
+        #[arg(long)]
+        requirements: PathBuf,
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        #[arg(long, value_enum, default_value = "pre-implementation")]
+        mode: planning::PlanningMode,
+        /// Authorize sending the request with this preview digest.
+        #[arg(long)]
+        send: Option<String>,
+    },
+    /// Approve a reviewed requirements document or plan.
+    Approve {
+        #[arg(long, required_unless_present = "plan", conflicts_with = "plan")]
+        requirements: Option<PathBuf>,
+        #[arg(
+            long,
+            required_unless_present = "requirements",
+            conflicts_with = "requirements"
+        )]
+        plan: Option<PathBuf>,
+        /// Approve the plan with the separate public npm fetch step enabled.
+        #[arg(long, requires = "plan")]
+        fetch_deps: bool,
+    },
+    /// Manage the OpenAI provider credential.
+    Provider {
+        #[command(subcommand)]
+        command: planning::ProviderCommand,
     },
     /// Inspect Git state and detect JavaScript project configuration.
     Inspect {
@@ -122,7 +170,47 @@ async fn main() -> ExitCode {
         persistence,
     } = Cli::parse();
     let result = match command {
-        Commands::Run { plan } => run_history::run_command(&persistence, &plan).await,
+        Commands::Run {
+            plan: Some(plan), ..
+        } => run_history::run_command(&persistence, &plan).await,
+        Commands::Run {
+            approved_plan: Some(plan),
+            fetch_deps,
+            ..
+        } => planning::run(&persistence, &plan, fetch_deps).await,
+        Commands::Run { .. } => unreachable!("clap requires a run plan"),
+        Commands::Requirements { spec, send } => {
+            planning::requirements(&spec, send.as_deref()).await
+        }
+        Commands::Plan {
+            requirements,
+            repo,
+            mode,
+            send,
+        } => {
+            planning::plan(
+                &persistence,
+                &requirements,
+                repo.as_deref(),
+                mode,
+                send.as_deref(),
+            )
+            .await
+        }
+        Commands::Approve {
+            requirements,
+            plan,
+            fetch_deps,
+        } => {
+            planning::approve(
+                &persistence,
+                requirements.as_deref(),
+                plan.as_deref(),
+                fetch_deps,
+            )
+            .await
+        }
+        Commands::Provider { command } => planning::provider_command(command),
         Commands::Inspect { repo, command } => inspect(repo, command),
         Commands::Snapshot {
             repo,
