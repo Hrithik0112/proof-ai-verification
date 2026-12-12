@@ -173,6 +173,15 @@ impl Docker {
         args: impl IntoIterator<Item = impl AsRef<OsStr>>,
         archive: Option<&Path>,
     ) -> io::Result<Output> {
+        self.output_with_limit(args, archive, OUTPUT_LIMIT).await
+    }
+
+    pub async fn output_with_limit(
+        &self,
+        args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+        archive: Option<&Path>,
+        stdout_limit: usize,
+    ) -> io::Result<Output> {
         let mut child = Command::new(&self.binary)
             .arg("--host")
             .arg(&self.endpoint)
@@ -189,8 +198,8 @@ impl Docker {
         let stdout = child.stdout.take().expect("stdout is piped");
         let stderr = child.stderr.take().expect("stderr is piped");
         let (stdout, stderr, status) = tokio::try_join!(
-            capture(stdout, archive),
-            capture(stderr, None),
+            capture(stdout, archive, stdout_limit),
+            capture(stderr, None, OUTPUT_LIMIT),
             child.wait()
         )?;
         Ok(Output {
@@ -215,6 +224,7 @@ impl Output {
 async fn capture(
     mut reader: impl AsyncRead + Unpin,
     archive: Option<&Path>,
+    limit: usize,
 ) -> io::Result<SandboxLog> {
     let mut file = archive.map(File::create_new).transpose()?;
     let mut written = 0;
@@ -233,7 +243,7 @@ async fn capture(
             }
             file.write_all(&buffer[..count])?;
         } else {
-            let keep = count.min(OUTPUT_LIMIT - retained.len());
+            let keep = count.min(limit - retained.len());
             retained.extend_from_slice(&buffer[..keep]);
             truncated |= keep < count;
         }

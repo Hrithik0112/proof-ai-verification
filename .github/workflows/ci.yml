@@ -26,5 +26,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Pull pinned runner image
         run: docker pull "$(cat crates/proof-engine/src/sandbox/image.txt)"
+      - name: Build pinned Playwright sidecar
+        run: docker build -t proof-playwright:1.66.0 docker/playwright
       - name: Test Docker isolation and cleanup
-        run: cargo test --locked -p proof-cli --test sandbox --test planning -- --include-ignored
+        run: cargo test --locked -p proof-cli --test sandbox --test planning --test behavior -- --include-ignored

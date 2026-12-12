@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Todo fixture</title>
+<main>
+  <h1>Todos</h1>
+  <form id="add-form">
+    <label for="todo-input">New todo</label>
+    <input id="todo-input" required disabled>
+    <button id="add" disabled>Add</button>
+  </form>
+  <ul id="todos"></ul>
+  <span id="empty" hidden>No todos</span>
+  <form id="edit-form" hidden>
+    <label for="edit-input">Edit todo</label>
+    <input id="edit-input" required>
+    <button id="save">Save</button>
+  </form>
+</main>
+<script>
+const todos = document.getElementById('todos');
+const empty = document.getElementById('empty');
+const input = document.getElementById('todo-input');
+const edit = document.getElementById('edit-form');
+const editInput = document.getElementById('edit-input');
+let editing;
+let items = [];
+
+function render() {
+  todos.replaceChildren();
+  empty.hidden = items.length !== 0;
+  for (const item of items) {
+    const row = document.createElement('li');
+    const title = document.createElement('span');
+    title.className = 'title';
+    title.textContent = item.title;
+    const update = document.createElement('button');
+    update.className = 'edit';
+    update.textContent = 'Edit';
+    update.onclick = () => {
+      editing = item.id;
+      editInput.value = item.title;
+      edit.hidden = false;
+    };
+    const remove = document.createElement('button');
+    remove.className = 'delete';
+    remove.textContent = 'Delete';
+    remove.onclick = async () => {
+      const response = await fetch(`/api/todos/${item.id}`, { method: 'DELETE' });
+      if (response.ok) items = items.filter(entry => entry.id !== item.id);
+      render();
+    };
+    row.append(title, update, remove);
+    todos.append(row);
+  }
+}
+
+async function save(path, method, title) {
+  const response = await fetch(path, { method, body: JSON.stringify({ title }), headers: { 'Content-Type': 'application/json' } });
+  if (!response.ok) throw new Error('Could not save todo');
+  return response.json();
+}
+
+async function init() {
+  items = await (await fetch('/api/todos')).json();
+  render();
+  document.getElementById('add-form').onsubmit = async event => {
+    event.preventDefault();
+    items.push(await save('/api/todos', 'POST', input.value));
+    input.value = '';
+    render();
+  };
+  edit.onsubmit = async event => {
+    event.preventDefault();
+    const updated = await save(`/api/todos/${editing}`, 'PUT', editInput.value);
+    items = items.map(item => item.id === updated.id ? updated : item);
+    edit.hidden = true;
+    render();
+  };
+  input.disabled = false;
+  document.getElementById('add').disabled = false;
+}
+init();
+</script>
+</html>

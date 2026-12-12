@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 aho-corasick = "1"
+base64 = "0.22"
 libc = "0.2"
 proof-core.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }

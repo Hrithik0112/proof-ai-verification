@@ -1,0 +1,6 @@
+{
+  "name": "proof-todo-fixture",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": { "start": "node server.cjs", "test": "node existing.test.cjs" }
+}

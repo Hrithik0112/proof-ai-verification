@@ -13,7 +13,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use proof_core::{CheckReason, CheckResult, Evidence, Verdict};
+use proof_core::{BrowserArtifact, CheckReason, CheckResult, Evidence, Verdict, VerifierKind};
 use serde::Serialize;
 
 use plan::PreparedCheck;
@@ -125,14 +125,25 @@ fn aggregate(checks: &[ReportedCheck], cancelled: bool) -> Verdict {
         checks.iter().filter(|check| check.required).map(|check| {
             (
                 check.result.verdict,
-                has_process_evidence(&check.result.evidence),
+                has_required_evidence(&check.result.evidence),
             )
         }),
         cancelled,
     )
 }
 
-fn has_process_evidence(evidence: &[Evidence]) -> bool {
+fn has_required_evidence(evidence: &[Evidence]) -> bool {
+    if let Some((verifier, observations)) = evidence.iter().find_map(|item| match item {
+        Evidence::Observations {
+            verifier,
+            observations,
+        } => Some((verifier, observations)),
+        _ => None,
+    }) {
+        return !observations.is_empty() && observations.iter().all(|entry| entry.matched)
+            && (*verifier == VerifierKind::Http || [BrowserArtifact::Screenshot, BrowserArtifact::Trace].into_iter()
+                .all(|kind| evidence.iter().any(|item| matches!(item, Evidence::BrowserArtifact { kind: candidate, .. } if *candidate == kind))));
+    }
     evidence
         .iter()
         .any(|item| matches!(item, Evidence::Stdout { .. }))
