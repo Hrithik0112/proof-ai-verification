@@ -1,0 +1,10 @@
+[package]
+name = "proof-engine"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+proof-core.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
