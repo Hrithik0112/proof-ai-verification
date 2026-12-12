@@ -39,6 +39,7 @@ fn serializes_a_failed_check_with_evidence() {
             check_id: "failing-fixture".into(),
             verdict: Verdict::Failed,
             duration_ms: 10,
+            reason: None,
             evidence: vec![
                 Evidence::Stderr {
                     text: "fixture failed".into(),
