@@ -11,17 +11,18 @@ use std::{
 };
 
 use proof_core::Verdict;
-use serde::Serialize;
-use tempfile::TempDir;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tokio::time::Instant;
 
-use crate::repository::Repository;
+use crate::repository::{Repository, Snapshot};
 use docker::{Docker, State, prepare_directory, read_only_mount};
 
-const INPUT_LIMIT: u64 = 128 * 1024 * 1024;
+pub(crate) const INPUT_LIMIT: u64 = 128 * 1024 * 1024;
 const MANIFEST_LIMIT: u64 = 8 * 1024 * 1024;
 const RUN_LABEL: &str = "io.proof.sandbox.run";
 
+#[derive(Debug, Serialize, Deserialize)]
 pub struct SandboxRequest {
     pub repo: PathBuf,
     pub include: Vec<PathBuf>,
@@ -32,6 +33,7 @@ pub struct SandboxRequest {
     pub readiness: Option<Readiness>,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Readiness {
     pub port: u16,
     pub path: String,
@@ -48,6 +50,7 @@ pub struct SandboxReport {
     pub verdict: Verdict,
     pub reason: Option<SandboxReason>,
     pub image: &'static str,
+    pub docker_version: Option<String>,
     pub source_sha256: Option<String>,
     pub container_exit_code: Option<i32>,
     pub ready: bool,
@@ -72,6 +75,7 @@ pub enum SandboxReason {
     TimedOut,
     Cancelled,
     CleanupFailed,
+    MissingEvidence,
 }
 
 impl SandboxReport {
@@ -80,6 +84,7 @@ impl SandboxReport {
             verdict: Verdict::Blocked,
             reason: None,
             image: image(),
+            docker_version: None,
             source_sha256: None,
             container_exit_code: None,
             ready: false,
@@ -105,12 +110,20 @@ impl SandboxReport {
         self.duration_ms = started.elapsed().as_millis().try_into().unwrap_or(u64::MAX);
         let reason = result
             .err()
-            .or_else(|| (!self.cleanup_errors.is_empty()).then_some(SandboxReason::CleanupFailed));
+            .or_else(|| (!self.cleanup_errors.is_empty()).then_some(SandboxReason::CleanupFailed))
+            .or_else(|| {
+                (self.source_sha256.is_none()
+                    || (!self.ready && self.container_exit_code != Some(0)))
+                .then_some(SandboxReason::MissingEvidence)
+            });
         self.verdict = match reason {
             None => Verdict::Passed,
             Some(SandboxReason::CommandFailed | SandboxReason::ServerExited) => Verdict::Failed,
             Some(
-                SandboxReason::OutOfMemory | SandboxReason::TimedOut | SandboxReason::Cancelled,
+                SandboxReason::OutOfMemory
+                | SandboxReason::TimedOut
+                | SandboxReason::Cancelled
+                | SandboxReason::MissingEvidence,
             ) => Verdict::Inconclusive,
             Some(_) => Verdict::Blocked,
         };
@@ -122,8 +135,51 @@ pub fn image() -> &'static str {
     include_str!("sandbox/image.txt").trim()
 }
 
+pub fn runtime_digest() -> String {
+    let mut digest = Sha256::new();
+    for script in [
+        image(),
+        include_str!("sandbox/setup.sh"),
+        include_str!("sandbox/fetch.sh"),
+        include_str!("sandbox/npm-lock.cjs"),
+        include_str!("sandbox/readiness.cjs"),
+    ] {
+        digest.update((script.len() as u64).to_be_bytes());
+        digest.update(script);
+    }
+    format!("{:x}", digest.finalize())
+}
+
+pub fn capture_snapshot(
+    request: &SandboxRequest,
+    output: &Path,
+) -> Result<Snapshot, SandboxReason> {
+    validate(request)?;
+    Repository::discover(&request.repo)
+        .and_then(|repository| {
+            repository.snapshot_with_limit(output, &request.include, INPUT_LIMIT)
+        })
+        .map_err(snapshot_failed)
+}
+
 pub async fn run(
     request: &SandboxRequest,
+    cancellation: impl Future<Output = ()>,
+) -> SandboxReport {
+    run_inner(request, None, cancellation).await
+}
+
+pub async fn run_snapshot(
+    request: &SandboxRequest,
+    staged: Result<(&Path, &Snapshot)>,
+    cancellation: impl Future<Output = ()>,
+) -> SandboxReport {
+    run_inner(request, Some(staged), cancellation).await
+}
+
+async fn run_inner(
+    request: &SandboxRequest,
+    staged: Option<Result<(&Path, &Snapshot)>>,
     cancellation: impl Future<Output = ()>,
 ) -> SandboxReport {
     let started = Instant::now();
@@ -132,7 +188,7 @@ pub async fn run(
         deadline: started + request.timeout.min(Duration::from_secs(900)),
         cancellation: Box::pin(cancellation),
     };
-    let result = execute(request, &mut budget, &mut report).await;
+    let result = execute(request, staged, &mut budget, &mut report).await;
     report.finish(started, result);
     report
 }
@@ -141,10 +197,14 @@ type Result<T, E = SandboxReason> = std::result::Result<T, E>;
 
 async fn execute<F: Future<Output = ()>>(
     request: &SandboxRequest,
+    staged: Option<Result<(&Path, &Snapshot)>>,
     budget: &mut Budget<F>,
     report: &mut SandboxReport,
 ) -> Result<()> {
     validate(request)?;
+    if let Some(Ok((_, snapshot))) = &staged {
+        report.source_sha256 = Some(snapshot.source_sha256.clone());
+    }
     budget.check().await?;
     let lease = tempfile::Builder::new()
         .prefix("proof-sandbox-")
@@ -152,7 +212,7 @@ async fn execute<F: Future<Output = ()>>(
         .map_err(snapshot_failed)?;
     let stage = lease.path().canonicalize().map_err(snapshot_failed)?;
     let docker = Docker::discover(request.socket.as_deref(), &stage).map_err(docker_unavailable)?;
-    docker.validate().await.map_err(docker_unavailable)?;
+    report.docker_version = Some(docker.validate().await.map_err(docker_unavailable)?);
     let image_config = docker
         .checked([
             "image",
@@ -174,7 +234,16 @@ async fn execute<F: Future<Output = ()>>(
         });
     }
     budget.check().await?;
-    let source = stage_source(request, &lease, report)?;
+    let path = stage.join("snapshot");
+    let captured;
+    let (path, snapshot) = if let Some(staged) = staged {
+        staged?
+    } else {
+        captured = capture_snapshot(request, &path)?;
+        (&*path, &captured)
+    };
+    report.source_sha256 = Some(snapshot.source_sha256.clone());
+    let source = prepare_source(path, snapshot)?;
 
     let mut session = Session {
         docker,
@@ -226,22 +295,13 @@ fn validate(request: &SandboxRequest) -> Result<()> {
     })
 }
 
-fn stage_source(
-    request: &SandboxRequest,
-    temp: &TempDir,
-    report: &mut SandboxReport,
-) -> Result<PathBuf> {
-    let path = temp.path().join("snapshot");
-    let snapshot = Repository::discover(&request.repo)
-        .and_then(|repository| repository.snapshot_with_limit(&path, &request.include, INPUT_LIMIT))
-        .map_err(snapshot_failed)?;
-    report.source_sha256 = Some(snapshot.source_sha256);
+fn prepare_source(path: &Path, snapshot: &Snapshot) -> Result<PathBuf> {
     let source = path
         .join("source")
         .canonicalize()
         .map_err(snapshot_failed)?;
-    for file in snapshot.files {
-        let path = source.join(file.path);
+    for file in &snapshot.files {
+        let path = source.join(&file.path);
         for directory in path
             .ancestors()
             .skip(1)

@@ -4,12 +4,14 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+aho-corasick = "1"
 libc = "0.2"
 proof-core.workspace = true
 rustix = { version = "1", features = ["fs"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite"] }
 tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

@@ -1,12 +1,16 @@
 use std::{collections::HashSet, fs, io, path::Path, time::Duration};
 
 use proof_core::{CheckAction, VerificationPlan};
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 const MAX_TIMEOUT_SECONDS: u64 = 300;
 
 #[derive(Debug)]
-pub struct PreparedPlan(pub(crate) Vec<PreparedCheck>);
+pub struct PreparedPlan {
+    pub(crate) checks: Vec<PreparedCheck>,
+    definition: VerificationPlan,
+}
 
 #[derive(Debug)]
 pub(crate) struct PreparedCheck {
@@ -39,6 +43,19 @@ pub enum PlanError {
 }
 
 impl PreparedPlan {
+    pub fn definition(&self) -> &VerificationPlan {
+        &self.definition
+    }
+
+    pub fn fixture_digest(&self) -> String {
+        let mut digest = Sha256::new();
+        for check in &self.checks {
+            digest.update((check.script.len() as u64).to_be_bytes());
+            digest.update(check.script);
+        }
+        format!("{:x}", digest.finalize())
+    }
+
     pub fn load(path: &Path) -> Result<Self, PlanError> {
         let plan: VerificationPlan = match path.extension().and_then(|extension| extension.to_str())
         {
@@ -82,7 +99,10 @@ impl TryFrom<VerificationPlan> for PreparedPlan {
             });
         }
 
-        Ok(Self(checks))
+        Ok(Self {
+            checks,
+            definition: plan,
+        })
     }
 }
 

@@ -54,6 +54,7 @@ struct Capabilities {
     cpu_cfs_quota: bool,
     pids_limit: bool,
     security_options: Vec<String>,
+    server_version: String,
 }
 
 impl Docker {
@@ -115,7 +116,7 @@ impl Docker {
         })
     }
 
-    pub async fn validate(&self) -> Result<(), String> {
+    pub async fn validate(&self) -> Result<String, String> {
         let output = self.checked(["info", "--format", "{{json .}}"]).await?;
         let info: Capabilities = serde_json::from_str(&output.stdout.text)
             .map_err(|error| format!("could not decode Docker capabilities: {error}"))?;
@@ -134,7 +135,7 @@ impl Docker {
                     .into(),
             );
         }
-        Ok(())
+        Ok(info.server_version)
     }
 
     pub async fn state(&self, name: &str) -> Result<State, String> {

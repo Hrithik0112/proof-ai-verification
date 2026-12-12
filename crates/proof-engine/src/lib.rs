@@ -4,6 +4,7 @@ mod plan;
 mod process;
 pub mod repository;
 pub mod sandbox;
+pub mod store;
 
 use std::{
     future::{Future, ready},
@@ -11,7 +12,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use proof_core::{CheckReason, CheckResult, Verdict};
+use proof_core::{CheckReason, CheckResult, Evidence, Verdict};
 use serde::Serialize;
 
 use plan::PreparedCheck;
@@ -80,8 +81,8 @@ pub async fn run(plan: &PreparedPlan, cancellation: impl Future<Output = ()>) ->
     tokio::pin!(cancellation);
 
     let verifier = ProcessVerifier;
-    let mut checks = Vec::with_capacity(plan.0.len());
-    for check in &plan.0 {
+    let mut checks = Vec::with_capacity(plan.checks.len());
+    for check in &plan.checks {
         if !cancelled.load(Ordering::Relaxed) {
             tokio::select! {
                 biased;
@@ -119,14 +120,50 @@ pub async fn run(plan: &PreparedPlan, cancellation: impl Future<Output = ()>) ->
 }
 
 fn aggregate(checks: &[ReportedCheck], cancelled: bool) -> Verdict {
-    let required = || checks.iter().filter(|check| check.required);
-    if required().any(|check| check.result.verdict == Verdict::Failed) {
-        Verdict::Failed
-    } else if required().any(|check| check.result.verdict == Verdict::Blocked) {
-        Verdict::Blocked
-    } else if cancelled || !required().all(|check| check.result.verdict == Verdict::Passed) {
+    aggregate_required(
+        checks.iter().filter(|check| check.required).map(|check| {
+            (
+                check.result.verdict,
+                has_process_evidence(&check.result.evidence),
+            )
+        }),
+        cancelled,
+    )
+}
+
+fn has_process_evidence(evidence: &[Evidence]) -> bool {
+    evidence
+        .iter()
+        .any(|item| matches!(item, Evidence::Stdout { .. }))
+        && evidence
+            .iter()
+            .any(|item| matches!(item, Evidence::Stderr { .. }))
+        && evidence
+            .iter()
+            .any(|item| matches!(item, Evidence::ExitStatus { code: Some(0) }))
+}
+
+pub(crate) fn aggregate_required(
+    required: impl Iterator<Item = (Verdict, bool)>,
+    cancelled: bool,
+) -> Verdict {
+    let mut required = required.peekable();
+    if required.peek().is_none() {
+        return Verdict::Inconclusive;
+    }
+    let mut verdict = if cancelled {
         Verdict::Inconclusive
     } else {
         Verdict::Passed
+    };
+    for (check, evidence_present) in required {
+        match check {
+            Verdict::Failed => return Verdict::Failed,
+            Verdict::Blocked => verdict = Verdict::Blocked,
+            Verdict::Passed if evidence_present => {}
+            _ if verdict == Verdict::Passed => verdict = Verdict::Inconclusive,
+            _ => {}
+        }
     }
+    verdict
 }
