@@ -18,3 +18,13 @@ jobs:
         run: cargo test --workspace --locked
       - name: Check CLI help
         run: cargo run --locked -p proof-cli -- --help
+
+  sandbox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pull pinned runner image
+        run: docker pull "$(cat crates/proof-engine/src/sandbox/image.txt)"
+      - name: Test Docker isolation and cleanup
+        run: cargo test --locked -p proof-cli --test sandbox -- --include-ignored

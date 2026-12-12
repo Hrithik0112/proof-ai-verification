@@ -39,6 +39,15 @@ impl Repository {
         output: &Path,
         include: &[PathBuf],
     ) -> Result<Snapshot, RepositoryError> {
+        self.snapshot_with_limit(output, include, u64::MAX)
+    }
+
+    pub(crate) fn snapshot_with_limit(
+        &self,
+        output: &Path,
+        include: &[PathBuf],
+        max_bytes: u64,
+    ) -> Result<Snapshot, RepositoryError> {
         let output = self.destination(output)?;
         let selections: BTreeSet<_> = include
             .iter()
@@ -57,8 +66,11 @@ impl Repository {
         fs::create_dir(&source_root)?;
         let mut blobs = git::Blobs::open(&self.root)?;
         let mut files = Vec::with_capacity(sources.len());
+        let mut remaining = max_bytes;
         for (path, source) in sources {
-            files.push(write_source(&source_root, path, source, &mut blobs)?);
+            let file = write_source(&source_root, path, source, &mut blobs, remaining)?;
+            remaining -= file.bytes;
+            files.push(file);
         }
 
         let schema_version = 1;
@@ -213,12 +225,14 @@ fn write_source(
     path: PathBuf,
     source: Source,
     blobs: &mut git::Blobs,
+    remaining: u64,
 ) -> Result<SnapshotFile, RepositoryError> {
     let destination = source_root.join(&path);
     fs::create_dir_all(destination.parent().expect("snapshot file has a parent"))?;
     let mut writer = HashWriter {
         file: File::create_new(&destination)?,
         digest: Sha256::new(),
+        remaining,
     };
     let (bytes, executable) = match source {
         Source::Git { object, executable } => (blobs.copy_blob(&object, &mut writer)?, executable),
@@ -242,11 +256,16 @@ fn write_source(
 struct HashWriter {
     file: File,
     digest: Sha256,
+    remaining: u64,
 }
 
 impl Write for HashWriter {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        if buffer.len() as u64 > self.remaining {
+            return Err(io::Error::other("snapshot exceeds the source size limit"));
+        }
         let written = self.file.write(buffer)?;
+        self.remaining -= written as u64;
         self.digest.update(&buffer[..written]);
         Ok(written)
     }

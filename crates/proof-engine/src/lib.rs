@@ -3,6 +3,7 @@
 mod plan;
 mod process;
 pub mod repository;
+pub mod sandbox;
 
 use std::{
     future::{Future, ready},
