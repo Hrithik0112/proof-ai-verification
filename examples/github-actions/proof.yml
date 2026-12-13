@@ -1,0 +1,74 @@
+name: Proof verification
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check the pinned verifier revision
+        env:
+          PROOF_REVISION: ${{ vars.PROOF_REVISION }}
+        run: |
+          if [[ ! "$PROOF_REVISION" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Set PROOF_REVISION to a reviewed Proof commit SHA." >&2
+            exit 2
+          fi
+      - uses: actions/checkout@v4
+        with:
+          repository: Hrithik0112/proof-ai-verification
+          ref: ${{ vars.PROOF_REVISION }}
+          path: verifier
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: policy
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: candidate
+          persist-credentials: false
+      - name: Build the pinned verifier and prepare its Docker images
+        working-directory: verifier
+        run: |
+          cargo build --locked -p proof-cli
+          docker pull "$(./target/debug/proof sandbox image)"
+          docker build -t proof-playwright:1.66.0 docker/playwright
+      - name: Run approved checks and require a verified pass
+        env:
+          PROOF_STORE: ${{ runner.temp }}/proof-store
+          OUTPUT: ${{ runner.temp }}/proof-output
+        run: |
+          mkdir -m 700 "$OUTPUT"
+          proof="$GITHUB_WORKSPACE/verifier/target/debug/proof"
+          plan="$RUNNER_TEMP/proof-plan.json"
+          jq --arg repo "$(realpath "$GITHUB_WORKSPACE/candidate")" \
+            '.repository = $repo' policy/.proof/approved-plan.json > "$plan"
+          jq '.requirements' "$plan" > "$RUNNER_TEMP/requirements.json"
+          "$proof" approve --requirements "$RUNNER_TEMP/requirements.json" > /dev/null
+          "$proof" approve --plan "$plan" > /dev/null
+
+          status=0
+          "$proof" run --approved-plan "$plan" --report > "$OUTPUT/report.json" 2> "$OUTPUT/verification.log" || status=$?
+          if (( status != 0 )); then
+            if id=$(jq -er '.run_id | numbers | select(. > 0 and . == floor)' "$OUTPUT/report.json"); then
+              "$proof" feedback "$id" > "$OUTPUT/feedback.json" || true
+            fi
+            exit "$status"
+          fi
+          jq -e '.schema_version == 1 and .status == "finished" and .verdict == "passed"
+            and .exit_code == 0 and .evidence_intact == true' "$OUTPUT/report.json" > /dev/null
+      - name: Upload report and feedback
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: proof-verification
+          path: ${{ runner.temp }}/proof-output
+          if-no-files-found: ignore
+          retention-days: 7

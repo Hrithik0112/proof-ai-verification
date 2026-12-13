@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/absolute/path/to/python3 /absolute/path/to/proof-stop.py",
+            "timeout": 900
+          }
+        ]
+      }
+    ]
+  }
+}

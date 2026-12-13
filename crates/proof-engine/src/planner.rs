@@ -172,6 +172,10 @@ pub struct ApprovedPlan {
 }
 
 impl ApprovedPlan {
+    pub fn sha256(&self) -> &str {
+        &self.sha256
+    }
+
     pub fn draft(&self) -> &DraftPlan {
         &self.draft
     }

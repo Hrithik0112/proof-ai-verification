@@ -167,6 +167,16 @@ pub(crate) async fn report(persistence: &Persistence, id: i64) -> CliResult {
     Ok(if intact { 0 } else { 2 })
 }
 
+pub(crate) async fn verified_report(
+    store: &Store,
+    result: &serde_json::Value,
+) -> Result<(serde_json::Value, bool), Box<dyn std::error::Error>> {
+    let id = result["run_id"]
+        .as_i64()
+        .ok_or_else(|| std::io::Error::other("run result is missing its ID"))?;
+    Ok(store.report(id).await?)
+}
+
 pub(crate) async fn rerun(persistence: &Persistence, id: i64) -> CliResult {
     let store = persistence.open().await?;
     let mut interrupt = signal(SignalKind::interrupt())?;

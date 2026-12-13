@@ -11,6 +11,8 @@ use proof_engine::repository::Repository;
 use proof_engine::sandbox::{self, Readiness, SandboxRequest};
 use serde::Serialize;
 
+mod feedback;
+mod mcp;
 mod planning;
 mod run_history;
 use run_history::Persistence;
@@ -42,6 +44,9 @@ enum Commands {
         approved_plan: Option<PathBuf>,
         #[arg(long, requires = "approved_plan")]
         fetch_deps: bool,
+        /// Emit the versioned stored report and fail if its evidence is damaged.
+        #[arg(long, requires = "approved_plan")]
+        report: bool,
     },
     /// Preview or extract acceptance criteria from a specification.
     Requirements {
@@ -119,6 +124,17 @@ enum Commands {
     },
     /// Rerun a recorded plan against its original source.
     Rerun { run_id: i64 },
+    /// Export failed or unverified checks, evidence references, and reproduction steps.
+    Feedback { run_id: i64 },
+    /// Serve approved verification tasks over MCP stdio.
+    Mcp {
+        /// Plan JSON loaded and verified against the approval store at startup. Repeat for additional tasks.
+        #[arg(long)]
+        approved_plan: Vec<PathBuf>,
+        /// Select plans previously approved with dependency fetch enabled.
+        #[arg(long, requires = "approved_plan")]
+        fetch_deps: bool,
+    },
 }
 
 #[derive(Clone, clap::ValueEnum)]
@@ -176,8 +192,9 @@ async fn main() -> ExitCode {
         Commands::Run {
             approved_plan: Some(plan),
             fetch_deps,
-            ..
-        } => planning::run(&persistence, &plan, fetch_deps).await,
+            report,
+            plan: None,
+        } => planning::run(&persistence, &plan, fetch_deps, report).await,
         Commands::Run { .. } => unreachable!("clap requires a run plan"),
         Commands::Requirements { spec, send } => {
             planning::requirements(&spec, send.as_deref()).await
@@ -227,6 +244,11 @@ async fn main() -> ExitCode {
             format: OutputFormat::Json,
         } => run_history::report(&persistence, run_id).await,
         Commands::Rerun { run_id } => run_history::rerun(&persistence, run_id).await,
+        Commands::Feedback { run_id } => feedback::export(&persistence, run_id).await,
+        Commands::Mcp {
+            approved_plan,
+            fetch_deps,
+        } => mcp::serve(&persistence, &approved_plan, fetch_deps).await,
     };
     match result {
         Ok(code) => ExitCode::from(code),

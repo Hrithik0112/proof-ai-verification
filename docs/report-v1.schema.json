@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Proof stored verification report v1",
+  "type": "object",
+  "required": [
+    "schema_version", "run_id", "project", "kind", "status", "verdict",
+    "exit_code", "rerun_of", "started_at_ms", "finished_at_ms", "plan_sha256",
+    "source_sha256", "runtime_identity", "replayable", "evidence_intact",
+    "plan", "environment", "result", "evidence", "events"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "run_id": { "type": "integer", "minimum": 1 },
+    "project": { "type": "string" },
+    "kind": { "enum": ["fixtures", "sandbox", "planner"] },
+    "status": { "enum": ["finished", "unfinished"] },
+    "verdict": { "$ref": "#/$defs/verdict" },
+    "exit_code": { "enum": [0, 1, 2, 130, null] },
+    "recorded_verdict": { "$ref": "#/$defs/verdict" },
+    "recorded_exit_code": { "enum": [0, 1, 2, 130] },
+    "rerun_of": { "type": ["integer", "null"] },
+    "started_at_ms": { "type": "integer" },
+    "finished_at_ms": { "type": ["integer", "null"] },
+    "plan_sha256": { "$ref": "#/$defs/digestOrNull" },
+    "source_sha256": { "$ref": "#/$defs/digestOrNull" },
+    "runtime_identity": { "type": "string" },
+    "replayable": { "type": "boolean" },
+    "evidence_intact": { "type": "boolean" },
+    "plan": { "type": ["object", "null"] },
+    "environment": { "type": "object" },
+    "result": {
+      "type": ["object", "null"],
+      "properties": {
+        "run_id": { "type": "integer" },
+        "verdict": { "$ref": "#/$defs/verdict" },
+        "retention_issue": { "type": "string" },
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["required", "check_id", "verdict", "duration_ms", "evidence"],
+            "properties": {
+              "required": { "type": "boolean" },
+              "check_id": { "type": "string" },
+              "verdict": { "$ref": "#/$defs/verdict" },
+              "duration_ms": { "type": "integer", "minimum": 0 },
+              "reason": {
+                "type": "object",
+                "required": ["code"],
+                "properties": { "code": { "type": "string" } }
+              },
+              "evidence": { "type": "array" }
+            }
+          }
+        },
+        "criteria": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["criterion_id", "required", "check_ids", "verdict", "reason"],
+            "properties": {
+              "criterion_id": { "type": "string" },
+              "required": { "type": "boolean" },
+              "check_ids": { "type": "array", "items": { "type": "string" } },
+              "verdict": { "$ref": "#/$defs/verdict" },
+              "reason": { "type": ["string", "null"] }
+            }
+          }
+        }
+      }
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["kind", "check_id", "position", "sha256", "bytes", "path", "verified", "required"],
+        "properties": {
+          "kind": { "type": "string" },
+          "check_id": { "type": ["string", "null"] },
+          "position": { "type": ["integer", "null"] },
+          "sha256": { "type": "string" },
+          "bytes": { "type": "integer", "minimum": 0 },
+          "path": { "type": ["string", "null"] },
+          "verified": { "type": "boolean" },
+          "required": { "type": "boolean" }
+        }
+      }
+    },
+    "events": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["type", "recorded_at_ms"],
+        "properties": {
+          "type": { "type": "string" },
+          "recorded_at_ms": { "type": "integer" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "verdict": { "enum": ["passed", "failed", "inconclusive", "blocked", "skipped"] },
+    "digestOrNull": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" }
+  }
+}
