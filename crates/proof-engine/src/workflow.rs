@@ -41,6 +41,8 @@ pub enum Progress {
 
 #[derive(Debug, Error)]
 pub enum Error {
+    #[error("could not verify the original Playwright image: {0}")]
+    BrowserRuntime(String),
     #[error(transparent)]
     Store(#[from] crate::store::Error),
     #[error(transparent)]
@@ -183,6 +185,7 @@ pub async fn run_plan(
             snapshot: captured,
             archive: archive.as_ref(),
             original: None,
+            browser_image: None,
         },
         progress,
         cancellation,
@@ -196,6 +199,7 @@ struct Stage<'a> {
     snapshot: Result<Option<Snapshot>, planner::Error>,
     archive: Option<&'a Blob>,
     original: Option<i64>,
+    browser_image: Option<&'a str>,
 }
 
 async fn run_staged(
@@ -241,6 +245,7 @@ async fn run_staged(
         approved,
         snapshot.as_ref().map(|snapshot| (stage.path, snapshot)),
         issue.as_deref(),
+        stage.browser_image,
         progress.as_ref(),
         cancellation,
     )
@@ -274,6 +279,11 @@ pub async fn rerun(
             }
             let approved = store.authorize_plan(draft, fetch_dependencies).await?;
             emit(progress.as_ref(), Progress::Preparing);
+            if let Some(id) = replay.browser_image_id.as_deref() {
+                sandbox::verify_original_browser_image(id)
+                    .await
+                    .map_err(Error::BrowserRuntime)?;
+            }
             let directory = private_stage()?;
             let path = directory.path().join("snapshot");
             let snapshot = replay
@@ -290,6 +300,7 @@ pub async fn rerun(
                     snapshot: Ok(snapshot),
                     archive: replay.snapshot.as_ref(),
                     original: Some(original),
+                    browser_image: replay.browser_image_id.as_deref(),
                 },
                 progress,
                 cancellation,

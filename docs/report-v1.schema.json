@@ -33,6 +33,8 @@
       "properties": {
         "run_id": { "type": "integer" },
         "verdict": { "$ref": "#/$defs/verdict" },
+        "recorded_verdict": { "$ref": "#/$defs/verdict" },
+        "browser_image_id": { "$ref": "#/$defs/imageIdOrNull" },
         "retention_issue": { "type": "string" },
         "checks": {
           "type": "array",
@@ -43,6 +45,7 @@
               "required": { "type": "boolean" },
               "check_id": { "type": "string" },
               "verdict": { "$ref": "#/$defs/verdict" },
+              "recorded_verdict": { "$ref": "#/$defs/verdict" },
               "duration_ms": { "type": "integer", "minimum": 0 },
               "reason": {
                 "type": "object",
@@ -63,6 +66,7 @@
               "required": { "type": "boolean" },
               "check_ids": { "type": "array", "items": { "type": "string" } },
               "verdict": { "$ref": "#/$defs/verdict" },
+              "recorded_verdict": { "$ref": "#/$defs/verdict" },
               "reason": { "type": ["string", "null"] }
             }
           }
@@ -100,6 +104,7 @@
   },
   "$defs": {
     "verdict": { "enum": ["passed", "failed", "inconclusive", "blocked", "skipped"] },
-    "digestOrNull": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" }
+    "digestOrNull": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" },
+    "imageIdOrNull": { "type": ["string", "null"], "pattern": "^sha256:[0-9a-fA-F]{64}$" }
   }
 }

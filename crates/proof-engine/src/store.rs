@@ -5,6 +5,7 @@ mod artifacts;
 mod record;
 
 use std::{
+    collections::{HashMap, HashSet},
     fs, io,
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
@@ -27,6 +28,7 @@ use artifacts::{MAX_EVIDENCE, Redactor, private_directory, sha256, valid_digest}
 pub use record::Observation;
 
 const RUN_BY_ID: &str = "SELECT runs.*, tasks.kind, tasks.plan_sha256, projects.identity FROM runs JOIN tasks ON tasks.id = runs.task_id JOIN projects ON projects.id = tasks.project_id WHERE runs.id = ?";
+type EvidenceCache = HashMap<(String, String, u64, Option<String>), bool>;
 
 #[derive(Debug, Error)]
 pub enum Error {
@@ -54,6 +56,8 @@ pub enum Error {
     ReplayUnavailable(i64),
     #[error("run {0} requires the original verification runtime")]
     RuntimeMismatch(i64),
+    #[error("run {0} did not record an exact Playwright image; start a new verification run")]
+    BrowserImageUnavailable(i64),
     #[error("artifact {0} is missing or failed integrity verification")]
     CorruptArtifact(String),
     #[error("artifact exceeds the {0}-byte limit")]
@@ -87,6 +91,10 @@ impl StoredPlan {
             Self::Planner { draft, .. } => draft.repository.is_some(),
         }
     }
+
+    fn needs_browser_image(&self) -> bool {
+        matches!(self, Self::Planner { draft, .. } if draft.uses_browser())
+    }
 }
 
 pub struct NewRun<'a> {
@@ -105,6 +113,7 @@ pub struct Replay {
     pub snapshot: Option<Blob>,
     pub runtime_identity: String,
     pub project: String,
+    pub browser_image_id: Option<String>,
 }
 
 impl Store {
@@ -293,12 +302,28 @@ impl Store {
     }
 
     pub async fn history(&self, limit: u32) -> Result<Vec<Value>, Error> {
-        let rows = sqlx::query("SELECT runs.*, tasks.kind, tasks.plan_sha256, projects.identity FROM runs JOIN tasks ON tasks.id = runs.task_id JOIN projects ON projects.id = tasks.project_id ORDER BY runs.id DESC LIMIT ?")
-            .bind(limit).fetch_all(&self.pool).await?;
-        rows.iter().map(summary).collect()
+        let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM runs ORDER BY id DESC LIMIT ?")
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await?;
+        let mut history = Vec::with_capacity(ids.len());
+        let mut cache = EvidenceCache::new();
+        for id in ids {
+            history.push(self.read_report(id, false, &mut cache).await?.0);
+        }
+        Ok(history)
     }
 
     pub async fn report(&self, run: i64) -> Result<(Value, bool), Error> {
+        self.read_report(run, true, &mut EvidenceCache::new()).await
+    }
+
+    async fn read_report(
+        &self,
+        run: i64,
+        full: bool,
+        cache: &mut EvidenceCache,
+    ) -> Result<(Value, bool), Error> {
         let mut tx = self.pool.begin().await?;
         let row = sqlx::query(RUN_BY_ID)
             .bind(run)
@@ -306,18 +331,25 @@ impl Store {
             .await?
             .ok_or(Error::MissingRun(run))?;
         let mut report = summary(&row)?;
-        report["schema_version"] = json!(1);
+        if !full && report["status"] == "unfinished" {
+            return Ok((report, true));
+        }
         let source_sha256: Option<String> = row.try_get("source_sha256")?;
         let artifacts = sqlx::query("SELECT evidence.kind, evidence.sha256, evidence.bytes, checks.position, checks.check_key, checks.required FROM evidence LEFT JOIN checks ON checks.id = evidence.check_id WHERE evidence.run_id = ? ORDER BY evidence.id")
             .bind(run).fetch_all(&mut *tx).await?;
-        let events = sqlx::query(
-            "SELECT event_json, recorded_at_ms FROM events WHERE run_id = ? ORDER BY sequence",
-        )
-        .bind(run)
-        .fetch_all(&mut *tx)
-        .await?;
+        let events = if full {
+            sqlx::query(
+                "SELECT event_json, recorded_at_ms FROM events WHERE run_id = ? ORDER BY sequence",
+            )
+            .bind(run)
+            .fetch_all(&mut *tx)
+            .await?
+        } else {
+            Vec::new()
+        };
         tx.commit().await?;
         let mut intact = artifacts.len() as i64 == row.try_get::<i64, _>("evidence_count")?;
+        let mut shared_intact = intact;
         let mut required_intact = intact;
         let encoded_plan: Option<String> = row.try_get("plan_json")?;
         if row.try_get::<bool, _>("replayable")? {
@@ -326,49 +358,90 @@ impl Store {
                 .as_ref()
                 .is_some_and(|plan| sha256(plan.as_bytes()) == plan_hash);
             intact &= plan_intact;
+            shared_intact &= plan_intact;
             required_intact &= plan_intact;
             if !plan_intact {
                 report["replayable"] = json!(false);
             }
         }
-        let mut evidence = Vec::with_capacity(artifacts.len());
+        let environment = read_json(Some(row.try_get("metadata_json")?))?;
+        if report["replayable"] == true
+            && report["kind"] == "planner"
+            && browser_image_id(&environment).is_none()
+        {
+            let plan = encoded_plan
+                .as_deref()
+                .map(serde_json::from_str::<StoredPlan>)
+                .transpose()?;
+            if plan.is_some_and(|plan| plan.needs_browser_image()) {
+                report["replayable"] = json!(false);
+            }
+        }
+        let mut evidence = Vec::new();
+        let mut damaged_checks = HashSet::new();
         for row in artifacts {
             let kind: String = row.try_get("kind")?;
             let blob = blob_from_row(&row)?;
-            let verified = if kind == "source_manifest" {
-                source_sha256
-                    .as_ref()
-                    .is_some_and(|digest| self.verify_snapshot(&blob, digest).is_ok())
+            let source = if kind == "source_manifest" {
+                source_sha256.clone()
             } else {
-                let limit = match kind.as_str() {
-                    "screenshot" => BrowserArtifact::Screenshot.limit(),
-                    "trace" => BrowserArtifact::Trace.limit(),
-                    _ => MAX_EVIDENCE,
-                };
-                self.get(&blob, limit).is_ok()
+                None
             };
+            let key = (kind.clone(), blob.sha256.clone(), blob.bytes, source);
+            let verified = *cache.entry(key).or_insert_with(|| {
+                if kind == "source_manifest" {
+                    source_sha256
+                        .as_ref()
+                        .is_some_and(|digest| self.verify_snapshot(&blob, digest).is_ok())
+                } else {
+                    let limit = match kind.as_str() {
+                        "screenshot" => BrowserArtifact::Screenshot.limit(),
+                        "trace" => BrowserArtifact::Trace.limit(),
+                        _ => MAX_EVIDENCE,
+                    };
+                    self.get(&blob, limit).is_ok()
+                }
+            });
             intact &= verified;
             let required = row.try_get::<Option<bool>, _>("required")?.unwrap_or(true);
             required_intact &= verified || !required;
+            let position: Option<i64> = row.try_get("position")?;
+            if !verified {
+                if let Some(position) = position {
+                    damaged_checks.insert(position as usize);
+                } else {
+                    shared_intact = false;
+                }
+            }
             if kind == "source_manifest" && !verified {
                 report["replayable"] = json!(false);
             }
-            evidence.push(json!({"kind": kind, "check_id": row.try_get::<Option<String>, _>("check_key")?,
-                "position": row.try_get::<Option<i64>, _>("position")?, "sha256": blob.sha256, "bytes": blob.bytes,
-                "path": valid_digest(&blob.sha256).then(|| blob.relative_path()), "verified": verified, "required": required}));
+            if full {
+                evidence.push(json!({"kind": kind, "check_id": row.try_get::<Option<String>, _>("check_key")?,
+                    "position": position, "sha256": blob.sha256, "bytes": blob.bytes,
+                    "path": valid_digest(&blob.sha256).then(|| blob.relative_path()), "verified": verified, "required": required}));
+            }
         }
-        let mut details = read_json(row.try_get("report_json")?)?;
         if !required_intact && report["verdict"] == "passed" {
-            report["recorded_verdict"] = json!("passed");
+            downgrade_pass(&mut report);
             report["recorded_exit_code"] = report["exit_code"].clone();
             report["exit_code"] = json!(2);
-            report["verdict"] = json!("inconclusive");
-            details["verdict"] = json!("inconclusive");
         }
-        report["plan"] = read_json(encoded_plan)?;
-        report["environment"] = read_json(Some(row.try_get("metadata_json")?))?;
-        report["result"] = details;
         report["evidence_intact"] = json!(intact);
+        if !full {
+            return Ok((report, intact));
+        }
+        let mut details = read_json(row.try_get("report_json")?)?;
+        if !required_intact {
+            downgrade_pass(&mut details);
+        }
+        if !intact {
+            downgrade_damaged_checks(&mut details, shared_intact, &damaged_checks);
+        }
+        report["schema_version"] = json!(1);
+        report["plan"] = read_json(encoded_plan)?;
+        report["environment"] = environment;
+        report["result"] = details;
         report["evidence"] = json!(evidence);
         report["events"] = Value::Array(
             events
@@ -399,6 +472,11 @@ impl Store {
             .try_get::<Option<String>, _>("source_sha256")?
             .ok_or(Error::ReplayUnavailable(id))?;
         let plan = serde_json::from_str::<StoredPlan>(&encoded)?;
+        let environment = read_json(Some(row.try_get("metadata_json")?))?;
+        let browser_image_id = browser_image_id(&environment).map(str::to_owned);
+        if plan.needs_browser_image() && browser_image_id.is_none() {
+            return Err(Error::BrowserImageUnavailable(id));
+        }
         let snapshot = if plan.needs_snapshot() {
             let row = sqlx::query(
                 "SELECT sha256, bytes FROM evidence WHERE run_id = ? AND kind = 'source_manifest'",
@@ -417,6 +495,7 @@ impl Store {
             snapshot,
             runtime_identity: row.try_get("runtime_identity")?,
             project: row.try_get("identity")?,
+            browser_image_id,
         })
     }
 
@@ -426,6 +505,52 @@ impl Store {
             .fetch_optional(&self.pool)
             .await?
             .ok_or(Error::MissingRun(run))
+    }
+}
+
+fn browser_image_id(environment: &Value) -> Option<&str> {
+    environment["tools"]["browser_image_id"]
+        .as_str()
+        .filter(|id| crate::sandbox::valid_browser_image_id(id))
+}
+
+fn downgrade_pass(summary: &mut Value) {
+    if summary["verdict"] == "passed" {
+        summary["recorded_verdict"] = json!("passed");
+        summary["verdict"] = json!("inconclusive");
+    }
+}
+
+fn downgrade_damaged_checks(
+    details: &mut Value,
+    shared_intact: bool,
+    damaged_positions: &HashSet<usize>,
+) {
+    let mut affected_checks = HashSet::new();
+    if let Some(checks) = details.get_mut("checks").and_then(Value::as_array_mut) {
+        for (position, check) in checks.iter_mut().enumerate() {
+            if !shared_intact || damaged_positions.contains(&position) {
+                if check["verdict"] == "passed" {
+                    downgrade_pass(check);
+                    check["reason"] = json!({"code":"evidence_integrity","message":"Stored verification evidence is missing or damaged"});
+                }
+                if let Some(id) = check["check_id"].as_str() {
+                    affected_checks.insert(id.to_owned());
+                }
+            }
+        }
+    }
+    if let Some(criteria) = details.get_mut("criteria").and_then(Value::as_array_mut) {
+        for criterion in criteria {
+            let affected = criterion["check_ids"].as_array().is_some_and(|ids| {
+                ids.iter()
+                    .any(|id| id.as_str().is_some_and(|id| affected_checks.contains(id)))
+            });
+            if (!shared_intact || affected) && criterion["verdict"] == "passed" {
+                downgrade_pass(criterion);
+                criterion["reason"] = json!("Stored verification evidence is missing or damaged");
+            }
+        }
     }
 }
 

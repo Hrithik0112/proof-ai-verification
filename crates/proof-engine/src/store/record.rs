@@ -54,7 +54,8 @@ impl Store {
                 report.run.exit_code(),
                 serde_json::to_value(report)?,
                 self.fixture_checks(&report.run, retain_visuals)?,
-                json!({"docker_version": report.docker_version, "container_image": report.image, "verifier_image": report.verifier_image}),
+                json!({"docker_version": report.docker_version, "container_image": report.image,
+                    "verifier_image": report.verifier_image, "browser_image_id": report.browser_image_id}),
             ),
         };
 

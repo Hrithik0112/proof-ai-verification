@@ -17,13 +17,12 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::time::Instant;
 
-use crate::{
-    planner::Action,
-    repository::{Repository, Snapshot},
-};
+use crate::repository::{Repository, Snapshot};
 use docker::{Docker, State, prepare_directory, read_only_mount};
 use verification::Controller;
-pub(crate) use verification::runtime_fingerprint;
+pub(crate) use verification::{
+    BrowserRuntime, Verification, runtime_fingerprint, valid_browser_image_id,
+};
 
 pub(crate) const INPUT_LIMIT: u64 = 128 * 1024 * 1024;
 const MANIFEST_LIMIT: u64 = 8 * 1024 * 1024;
@@ -189,6 +188,7 @@ pub async fn prepare_desktop_images() -> Result<DesktopStatus, String> {
     let stage = crate::workflow::private_stage().map_err(|error| error.to_string())?;
     let docker = Docker::discover(None, stage.path())?;
     docker.validate().await?;
+    docker.configure_buildx().await?;
     let build = stage.path().join("playwright");
     fs::create_dir(&build).map_err(|error| error.to_string())?;
     for (name, bytes) in [
@@ -210,7 +210,9 @@ pub async fn prepare_desktop_images() -> Result<DesktopStatus, String> {
     let commands = [
         ["pull", image()].map(std::ffi::OsString::from).to_vec(),
         vec![
+            "buildx".into(),
             "build".into(),
+            "--load".into(),
             "--tag".into(),
             verification::browser_image().into(),
             build.into_os_string(),
@@ -226,6 +228,15 @@ pub async fn prepare_desktop_images() -> Result<DesktopStatus, String> {
         }
     }
     Ok(desktop_status().await)
+}
+
+pub(crate) async fn verify_original_browser_image(id: &str) -> Result<(), String> {
+    let stage = crate::workflow::private_stage().map_err(|error| error.to_string())?;
+    let docker = Docker::discover(None, stage.path())?;
+    BrowserRuntime::new(Some(id))
+        .resolve(&docker)
+        .await
+        .map(|_| ())
 }
 
 pub fn runtime_digest() -> String {
@@ -275,7 +286,7 @@ pub(crate) type LiveLogs = Arc<dyn Fn(SandboxLog, SandboxLog) + Send + Sync>;
 pub(crate) async fn observe_snapshot(
     request: &SandboxRequest,
     staged: (&Path, &Snapshot),
-    action: Option<&Action>,
+    action: Option<Verification<'_>>,
     logs: Option<LiveLogs>,
     cancellation: impl Future<Output = ()>,
 ) -> SandboxReport {
@@ -285,7 +296,7 @@ pub(crate) async fn observe_snapshot(
 async fn run_inner(
     request: &SandboxRequest,
     staged: Option<Result<(&Path, &Snapshot)>>,
-    verification: Option<&Action>,
+    verification: Option<Verification<'_>>,
     logs: Option<LiveLogs>,
     cancellation: impl Future<Output = ()>,
 ) -> SandboxReport {
@@ -313,7 +324,7 @@ type Result<T, E = SandboxReason> = std::result::Result<T, E>;
 async fn execute<F: Future<Output = ()>>(
     request: &SandboxRequest,
     staged: Option<Result<(&Path, &Snapshot)>>,
-    verification: Option<&Action>,
+    verification: Option<Verification<'_>>,
     logs: Option<LiveLogs>,
     budget: &mut Budget<F>,
     report: &mut SandboxReport,

@@ -263,6 +263,14 @@ pub struct Unverified {
 }
 
 impl DraftPlan {
+    pub(crate) fn uses_browser(&self) -> bool {
+        self.server.is_some()
+            && self
+                .checks
+                .iter()
+                .any(|check| matches!(check.action, Action::Browser { .. }))
+    }
+
     pub fn validate(&self) -> Result<(), Error> {
         self.requirements.validate(None)?;
         if self.schema_version != 1

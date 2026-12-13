@@ -49,6 +49,7 @@ export interface Summary {
   started_at_ms: number;
   source_sha256: string | null;
   replayable: boolean;
+  evidence_intact: boolean | null;
 }
 
 export interface Artifact { kind: string; check_id: string | null; sha256: string; bytes: number; verified: boolean }

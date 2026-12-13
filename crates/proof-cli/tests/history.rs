@@ -90,6 +90,12 @@ fn history_survives_restart_checks_artifacts_and_replays_exact_plan() {
     assert_eq!(damaged["evidence_intact"], false);
     assert_eq!(damaged["verdict"], "inconclusive");
     assert_eq!(damaged["recorded_verdict"], "passed");
+    assert_eq!(damaged["result"]["checks"][0]["verdict"], "inconclusive");
+    assert_eq!(damaged["result"]["checks"][0]["recorded_verdict"], "passed");
+    let history = checked(proof(&store).arg("history").output().unwrap(), 0);
+    assert_eq!(history[1]["verdict"], "inconclusive");
+    assert_eq!(history[1]["evidence_intact"], false);
+    assert_eq!(history[1]["recorded_verdict"], "passed");
 
     fs::remove_file(&path).unwrap();
     let outside = temp.path().join("same-content");

@@ -69,7 +69,7 @@ export function RunPage({ report, lines, label, running, busy, cancel, goPlan, r
       </section>
       {running && <div className="loading live" role="status"><LoaderCircle size={17} className="spin"/>{label}</div>}
       {report?.result?.criteria?.length ? <section className="card coverage"><CardTitle icon={<Layers3 size={17}/>} title="Requirement coverage"/>
-        {report.result.criteria.map(criterion => <div key={criterion.criterion_id} className="coverage-row"><code>{criterion.criterion_id}</code><span>{criterion.check_ids.join(', ') || criterion.reason}</span><VerdictPill value={criterion.verdict}/></div>)}</section> : null}
+        {report.result.criteria.map(criterion => <div key={criterion.criterion_id} className="coverage-row"><code>{criterion.criterion_id}</code><span>{[criterion.check_ids.join(', '), criterion.reason].filter(Boolean).join(' · ')}</span><VerdictPill value={criterion.verdict}/></div>)}</section> : null}
       <div className="columns run-grid">
         <section className="card check-list"><CardTitle icon={<Clock3 size={17}/>} title="Timeline"/>
           {checkNames.length ? checkNames.map(item => <button key={item.id} className={item.id === selected ? 'check-row selected' : 'check-row'} onClick={() => select(item.id)}><span><strong>{item.id}</strong>{item.duration > 0 && <small>{item.duration} ms</small>}</span><VerdictPill value={item.state}/></button>)

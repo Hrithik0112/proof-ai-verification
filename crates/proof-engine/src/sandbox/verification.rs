@@ -4,6 +4,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use proof_core::{Assertion, BrowserArtifact, Evidence, VerifierKind};
 use serde::Deserialize;
 use serde_json::Value;
+use tokio::sync::OnceCell;
 
 use crate::planner::Action;
 
@@ -22,6 +23,57 @@ pub(super) struct Controller<'a> {
     action: &'a Action,
     pub image: String,
     kind: VerifierKind,
+}
+
+pub(crate) struct BrowserRuntime<'a> {
+    recorded_image: Option<&'a str>,
+    image: OnceCell<Result<String, String>>,
+}
+
+impl<'a> BrowserRuntime<'a> {
+    pub(crate) fn new(recorded_image: Option<&'a str>) -> Self {
+        Self {
+            recorded_image,
+            image: OnceCell::new(),
+        }
+    }
+
+    pub(crate) fn resolved_image(&self) -> Option<&str> {
+        self.image.get()?.as_ref().ok().map(String::as_str)
+    }
+
+    pub(super) async fn resolve(&self, docker: &Docker) -> Result<String, String> {
+        self.image.get_or_init(|| async {
+            let reference = self.recorded_image.unwrap_or(BROWSER_IMAGE);
+            let output = docker.checked(["image", "inspect", "--format", "{{json .}}", reference]).await
+                .map_err(|error| match self.recorded_image {
+                    Some(id) => format!("The original Playwright image {id} is unavailable: {error}"),
+                    None => format!("Build the Playwright sidecar with docker build -t {BROWSER_IMAGE} docker/playwright: {error}"),
+                })?;
+            let config: Value = serde_json::from_str(&output.stdout.text).map_err(|error| error.to_string())?;
+            let id = config["Id"].as_str().filter(|id| valid_browser_image_id(id))
+                .ok_or("invalid Playwright image ID")?;
+            let volumes = config["Config"]["Volumes"].as_object();
+            if self.recorded_image.is_some_and(|expected| expected != id)
+                || config["Config"]["Labels"]["dev.proof.playwright"] != "1.66.0"
+                || volumes.is_some_and(|volumes| !volumes.is_empty())
+            {
+                return Err("unexpected Playwright sidecar image configuration".into());
+            }
+            Ok(id.into())
+        }).await.clone()
+    }
+}
+
+pub(crate) fn valid_browser_image_id(id: &str) -> bool {
+    id.strip_prefix("sha256:").is_some_and(|digest| {
+        digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
+}
+
+pub(crate) struct Verification<'a> {
+    pub action: &'a Action,
+    pub browser: &'a BrowserRuntime<'a>,
 }
 
 #[derive(Deserialize)]
@@ -58,41 +110,22 @@ pub(crate) fn runtime_fingerprint() -> [&'static str; 4] {
 }
 
 impl<'a> Controller<'a> {
-    pub async fn prepare(docker: &Docker, action: &'a Action) -> Result<Self> {
+    pub async fn prepare(docker: &Docker, verification: Verification<'a>) -> Result<Self> {
+        let Verification { action, browser } = verification;
         match action {
             Action::Http { .. } => Ok(Self {
                 action,
                 image: image().into(),
                 kind: VerifierKind::Http,
             }),
-            Action::Browser { .. } => {
-                let output = docker.checked(["image", "inspect", "--format", "{{json .}}", BROWSER_IMAGE]).await
-                    .map_err(|message| SandboxReason::ImageUnavailable { message: format!("Build the Playwright sidecar with docker build -t {BROWSER_IMAGE} docker/playwright. {message}") })?;
-                let config: Value =
-                    serde_json::from_str(&output.stdout.text).map_err(container_error)?;
-                let id = config["Id"]
-                    .as_str()
-                    .filter(|id| {
-                        id.strip_prefix("sha256:").is_some_and(|digest| {
-                            digest.len() == 64
-                                && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
-                        })
-                    })
-                    .ok_or_else(|| container_error("invalid Playwright image ID"))?;
-                let volumes = config["Config"]["Volumes"].as_object();
-                if config["Config"]["Labels"]["dev.proof.playwright"] != "1.66.0"
-                    || volumes.is_some_and(|volumes| !volumes.is_empty())
-                {
-                    return Err(container_error(
-                        "unexpected Playwright sidecar image configuration",
-                    ));
-                }
-                Ok(Self {
-                    action,
-                    image: id.into(),
-                    kind: VerifierKind::Browser,
-                })
-            }
+            Action::Browser { .. } => Ok(Self {
+                action,
+                image: browser
+                    .resolve(docker)
+                    .await
+                    .map_err(|message| SandboxReason::ImageUnavailable { message })?,
+                kind: VerifierKind::Browser,
+            }),
             Action::NpmScript { .. } => Err(container_error("process checks do not use a sidecar")),
         }
     }
@@ -202,9 +235,48 @@ impl Frame {
 
 #[cfg(test)]
 mod tests {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
     use serde_json::json;
 
     use super::*;
+
+    #[tokio::test]
+    async fn browser_pins_the_first_image_and_replay_never_falls_back_to_the_tag() {
+        let temp = tempfile::tempdir().unwrap();
+        let client = temp.path().join("docker");
+        fs::write(
+            &client,
+            "#!/bin/sh\nprintf '%s\\n' \"$9\" >> \"$4/references\"\n/bin/cat \"$4/image.json\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&client, fs::Permissions::from_mode(0o700)).unwrap();
+        let docker = Docker::test_client(client, temp.path().to_owned());
+        let original = format!("sha256:{}", "a".repeat(64));
+        let replacement = format!("sha256:{}", "b".repeat(64));
+        let image_config = |id: &str| {
+            json!({
+                "Id": id, "Config": {"Labels":{"dev.proof.playwright":"1.66.0"}, "Volumes": null}
+            })
+            .to_string()
+        };
+        let inspect = temp.path().join("image.json");
+        fs::write(&inspect, image_config(&original)).unwrap();
+        let fresh = BrowserRuntime::new(None);
+        assert_eq!(fresh.resolve(&docker).await.unwrap(), original);
+        fs::write(&inspect, image_config(&replacement)).unwrap();
+        assert_eq!(fresh.resolve(&docker).await.unwrap(), original);
+        assert!(
+            BrowserRuntime::new(Some(&original))
+                .resolve(&docker)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            fs::read_to_string(temp.path().join("references")).unwrap(),
+            format!("{BROWSER_IMAGE}\n{original}\n"),
+        );
+    }
 
     #[test]
     fn failed_assertions_are_distinct_from_inconsistent_controller_output() {

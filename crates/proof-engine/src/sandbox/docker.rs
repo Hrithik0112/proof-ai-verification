@@ -146,6 +146,21 @@ impl Docker {
             .map_err(|error| format!("invalid Docker container state: {error}"))
     }
 
+    pub async fn configure_buildx(&self) -> Result<(), String> {
+        let config = serde_json::json!({
+            "cliPluginsExtraDirs": [
+                "/Applications/Docker.app/Contents/Resources/cli-plugins",
+                "/opt/homebrew/lib/docker/cli-plugins",
+            ]
+        });
+        fs::write(self.config.join("config.json"), config.to_string())
+            .map_err(|error| error.to_string())?;
+        self.checked(["buildx", "version"]).await.map_err(|error| {
+            format!("Preparing browser images requires Docker Buildx. Install or repair Docker Desktop or the Buildx CLI plugin: {error}")
+        })?;
+        Ok(())
+    }
+
     pub async fn checked(
         &self,
         args: impl IntoIterator<Item = impl AsRef<OsStr>>,

@@ -167,9 +167,16 @@ fn docker_isolates_the_build_and_cleans_up_after_every_outcome() {
     assert_eq!(result["ready"], false);
     assert_eq!(containers(false), initial);
 
+    for signal in ["-INT", "-TERM"] {
+        assert_cancellation(temp.path(), &root, signal);
+        assert_eq!(containers(false), initial);
+    }
+}
+
+fn assert_cancellation(store: &Path, root: &Path, signal: &str) {
     let running = containers(true);
-    let child = proof(temp.path())
-        .current_dir(&root)
+    let child = proof(store)
+        .current_dir(root)
         .args([
             "run",
             "--timeout-seconds",
@@ -196,14 +203,25 @@ fn docker_isolates_the_build_and_cleans_up_after_every_outcome() {
     }
     assert!(
         Command::new("/bin/kill")
-            .args(["-INT", &child.id().to_string()])
+            .args([signal, &child.id().to_string()])
             .status()
             .unwrap()
             .success()
     );
     let result = report(child.wait_with_output().unwrap(), 130);
     assert_eq!(result["reason"]["code"], "cancelled");
-    assert_eq!(containers(false), initial);
+    let run_id = result["run_id"].as_i64().unwrap().to_string();
+    let stored = report(
+        Command::new(env!("CARGO_BIN_EXE_proof"))
+            .arg("--store")
+            .arg(store.join("proof-store"))
+            .args(["report", &run_id])
+            .output()
+            .unwrap(),
+        0,
+    );
+    assert_eq!(stored["status"], "finished");
+    assert_eq!(stored["exit_code"], 130);
 }
 
 fn git(root: &Path, arguments: &[&str]) {

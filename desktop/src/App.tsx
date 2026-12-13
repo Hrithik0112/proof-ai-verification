@@ -180,7 +180,7 @@ export function App() {
           <section className="card history-card">
             <CardTitle icon={<History size={17}/>} title="Recent runs" detail={`${history.length} ${history.length === 1 ? 'run' : 'runs'}`}/>
             {history.length ? <table><thead><tr><th>Run</th><th>Project</th><th>Verdict</th><th>Started</th><th><span className="sr-only">Open report</span></th></tr></thead>
-              <tbody>{history.map(run => <tr key={run.run_id}><td className="mono">#{run.run_id}</td><td>{run.project === 'built-in fixtures' ? 'Fixture demo' : run.project.split('/').at(-1)}</td><td><VerdictPill value={run.verdict}/></td><td>{new Date(run.started_at_ms).toLocaleString()}</td><td><button className="icon-button" aria-label={`Open run ${run.run_id}`} onClick={() => perform(async () => { await openReport(run.run_id); setPage('run'); })}><ChevronRight size={18}/></button></td></tr>)}</tbody></table>
+              <tbody>{history.map(run => <tr key={run.run_id}><td className="mono">#{run.run_id}</td><td>{run.project === 'built-in fixtures' ? 'Fixture demo' : run.project.split('/').at(-1)}</td><td><VerdictPill value={run.verdict}/>{run.evidence_intact === false && <small className="muted"> Evidence integrity error</small>}</td><td>{new Date(run.started_at_ms).toLocaleString()}</td><td><button className="icon-button" aria-label={`Open run ${run.run_id}`} onClick={() => perform(async () => { await openReport(run.run_id); setPage('run'); })}><ChevronRight size={18}/></button></td></tr>)}</tbody></table>
               : <div className="empty"><div className="empty-mark"><History size={22}/></div><h3>No runs yet</h3><p>Completed and interrupted runs appear here.</p></div>}
           </section>
         </>}
