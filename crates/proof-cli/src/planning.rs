@@ -9,7 +9,7 @@ use serde_json::json;
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::{
-    run_history::{Persistence, output},
+    run_history::{Persistence, output, verified_report},
     write_json,
 };
 
@@ -103,15 +103,24 @@ pub(crate) async fn approve(
     Ok(0)
 }
 
-pub(crate) async fn run(persistence: &Persistence, path: &Path, fetch: bool) -> CliResult {
+pub(crate) async fn run(
+    persistence: &Persistence,
+    path: &Path,
+    fetch: bool,
+    report: bool,
+) -> CliResult {
     let store = persistence.open().await?;
     let draft = planner::read_document(path)?;
     let approved = store.authorize_plan(draft, fetch).await?;
     let mut interrupt = signal(SignalKind::interrupt())?;
-    output(
-        workflow::run_plan(&store, &approved, None, async {
-            interrupt.recv().await;
-        })
-        .await?,
-    )
+    let (result, exit) = workflow::run_plan(&store, &approved, None, async {
+        interrupt.recv().await;
+    })
+    .await?;
+    if report {
+        let (details, intact) = verified_report(&store, &result).await?;
+        output((details, if !intact && exit == 0 { 2 } else { exit }))
+    } else {
+        output((result, exit))
+    }
 }

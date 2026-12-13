@@ -286,6 +286,171 @@ fn approved_npm_check_requires_the_script_in_committed_source() {
         "The approved npm script is unavailable in the source snapshot"
     );
     assert_eq!(run["source_sha256"].as_str().unwrap().len(), 64);
+    let report = result(
+        proof(root, &["run", "--approved-plan", "plan.json", "--report"]),
+        2,
+    );
+    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["result"]["criteria"], run["criteria"]);
+    let id = report["run_id"].as_i64().unwrap().to_string();
+    assert_eq!(result(proof(root, &["report", &id]), 0), report);
+    let feedback = result(proof(root, &["feedback", &id]), 0);
+    assert_eq!(
+        feedback["required_criteria_needing_attention"],
+        run["criteria"]
+    );
+    assert_eq!(
+        feedback["reproduction"]["rerun_argv"],
+        json!(["proof", "rerun", id])
+    );
+    assert_eq!(feedback["evidence"][0]["kind"], "run_status");
+    assert_eq!(feedback["evidence"][0]["verified"], true);
+}
+
+#[tokio::test]
+async fn mcp_exposes_only_configured_tasks_and_returns_the_persisted_report() {
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
+    use tokio::process::{ChildStdin, ChildStdout, Command};
+    use tokio::time::{Duration, timeout};
+
+    async fn send(input: &mut ChildStdin, message: Value) {
+        input
+            .write_all(format!("{message}\n").as_bytes())
+            .await
+            .unwrap();
+    }
+
+    async fn receive(output: &mut Lines<BufReader<ChildStdout>>, id: i64) -> Value {
+        let line = timeout(Duration::from_secs(15), output.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .expect("MCP server ended before replying");
+        let message: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(message["id"], id, "{message}");
+        message
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let repo = npm_project(root, json!({"name":"fixture","version":"1.0.0"}));
+    approve_npm_check(root, &repo);
+    rejected(
+        proof(
+            root,
+            &["mcp", "--approved-plan", "plan.json", "--fetch-deps"],
+        ),
+        "need approval",
+    );
+    let mut server = Command::new(env!("CARGO_BIN_EXE_proof"))
+        .current_dir(root)
+        .args(["--store", "store", "mcp", "--approved-plan", "plan.json"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut input = server.stdin.take().unwrap();
+    let mut output = BufReader::new(server.stdout.take().unwrap()).lines();
+    send(&mut input, json!({"jsonrpc":"2.0","id":1,"method":"initialize",
+        "params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"proof-test","version":"1"}}})).await;
+    assert_eq!(
+        receive(&mut output, 1).await["result"]["protocolVersion"],
+        "2025-11-25"
+    );
+    send(
+        &mut input,
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+    )
+    .await;
+    send(
+        &mut input,
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+    )
+    .await;
+    let tools = receive(&mut output, 2).await;
+    let mut names: Vec<_> = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["get_report", "list_tasks", "run_approved_plan"]);
+
+    send(
+        &mut input,
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call",
+        "params":{"name":"list_tasks","arguments":{}}}),
+    )
+    .await;
+    let tasks = receive(&mut output, 3).await;
+    let tasks = tasks["result"]["structuredContent"]["tasks"]
+        .as_array()
+        .unwrap();
+    assert_eq!(tasks.len(), 1);
+    let task = &tasks[0]["task_id"];
+    assert_eq!(tasks[0]["fetch_dependencies"], false);
+    for (id, arguments) in [
+        (4, json!({"task_id": "f".repeat(64)})),
+        (
+            5,
+            json!({"task_id": task, "path": "plan.json", "fetch_dependencies": true}),
+        ),
+    ] {
+        send(
+            &mut input,
+            json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+            "params":{"name":"run_approved_plan","arguments":arguments}}),
+        )
+        .await;
+        let rejected = receive(&mut output, id).await;
+        assert!(rejected["error"].is_object() || rejected["result"]["isError"] == true);
+    }
+    assert_eq!(result(proof(root, &["history"]), 0), json!([]));
+
+    send(
+        &mut input,
+        json!({"jsonrpc":"2.0","id":6,"method":"tools/call",
+        "params":{"name":"run_approved_plan","arguments":{"task_id":task}}}),
+    )
+    .await;
+    let response = receive(&mut output, 6).await;
+    let report = &response["result"]["structuredContent"];
+    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["verdict"], "blocked");
+    assert_eq!(report["evidence_intact"], true);
+    let id = report["run_id"].as_i64().unwrap();
+    send(
+        &mut input,
+        json!({"jsonrpc":"2.0","id":7,"method":"tools/call",
+        "params":{"name":"get_report","arguments":{"run_id":id}}}),
+    )
+    .await;
+    assert_eq!(
+        &receive(&mut output, 7).await["result"]["structuredContent"],
+        report
+    );
+    assert_eq!(
+        result(proof(root, &["report", &id.to_string()]), 0),
+        *report
+    );
+    assert_eq!(
+        result(proof(root, &["history"]), 0)
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    drop(input);
+    assert!(
+        timeout(Duration::from_secs(15), server.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
 }
 
 #[test]

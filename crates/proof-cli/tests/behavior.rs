@@ -121,7 +121,15 @@ fn browser_catches_reload_bug_while_existing_tests_pass() {
     fs::write(repo.join("behavior.json"), "{\"persist\":false}\n").unwrap();
     git(&repo, &["add", "behavior.json"]);
     git(&repo, &["commit", "--quiet", "-m", "lose todos on reload"]);
-    let broken = report(proof(root, &["run", "--approved-plan", "plan.json"]), 1);
+    let gate = report(
+        proof(root, &["run", "--approved-plan", "plan.json", "--report"]),
+        1,
+    );
+    assert_eq!(gate["schema_version"], 1);
+    assert_eq!(gate["verdict"], "failed");
+    assert_eq!(gate["exit_code"], 1);
+    assert_eq!(gate["evidence_intact"], true);
+    let broken = &gate["result"];
     assert_eq!(broken["checks"][0]["verdict"], "passed");
     assert_eq!(broken["checks"][1]["verdict"], "failed");
     assert_eq!(broken["checks"][1]["reason"]["code"], "assertion_failed");
@@ -135,6 +143,13 @@ fn browser_catches_reload_bug_while_existing_tests_pass() {
     assert_eq!(observations["observations"][1]["actual"]["visible"], false);
     assert_eq!(broken["checks"][2]["verdict"], "passed");
     assert_ne!(broken["source_sha256"], correct["source_sha256"]);
+    let id = gate["run_id"].as_i64().unwrap().to_string();
+    let feedback = report(proof(root, &["feedback", &id]), 0);
+    let checks = feedback["required_checks_needing_attention"]
+        .as_array()
+        .unwrap();
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0]["reason"]["code"], "assertion_failed");
 }
 
 fn git(root: &Path, args: &[&str]) {

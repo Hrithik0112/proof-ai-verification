@@ -306,6 +306,7 @@ impl Store {
             .await?
             .ok_or(Error::MissingRun(run))?;
         let mut report = summary(&row)?;
+        report["schema_version"] = json!(1);
         let source_sha256: Option<String> = row.try_get("source_sha256")?;
         let artifacts = sqlx::query("SELECT evidence.kind, evidence.sha256, evidence.bytes, checks.position, checks.check_key, checks.required FROM evidence LEFT JOIN checks ON checks.id = evidence.check_id WHERE evidence.run_id = ? ORDER BY evidence.id")
             .bind(run).fetch_all(&mut *tx).await?;

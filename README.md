@@ -227,6 +227,101 @@ persistence, an unauthenticated API request, and a redirect. The integration
 test runs the same approved plan against a working fixture and a variant whose
 existing test suite passes while the independent reload check fails.
 
+## CI and agent integrations
+
+Use a reviewed plan and the same store that holds its approval. This command
+runs without prompts or provider credentials and emits the versioned stored
+report. An optional public npm dependency fetch requires `--fetch-deps` on
+both plan approval and execution.
+
+```sh
+proof run --approved-plan /path/to/approved-plan.json --report > report.json
+proof report 42 > report.json
+proof feedback 42 > feedback.json
+```
+
+The [v1 JSON Schema](docs/report-v1.schema.json) covers the stored report from
+both CLI commands and MCP. Readers should check `schema_version` and allow
+additive fields. `result` holds the recorded check and criterion outcomes and
+is null while a run is unfinished. Use the top-level verdict for decisions.
+For example, a required assertion mismatch has check reason code
+`assertion_failed`, top-level verdict `failed`, and exit code `1`. Each
+evidence entry identifies its kind, SHA-256, integrity, and path relative to
+the store. The top-level `plan_sha256` identifies the stored execution recipe.
+For approved plans, `result.approved_plan_sha256` is the approval digest.
+
+| Exit | `run --approved-plan --report` |
+| --- | --- |
+| `0` | Required checks passed and the stored evidence is intact |
+| `1` | At least one required check failed |
+| `2` | Verification was blocked or inconclusive, evidence could not be verified for a would-be pass, or the command could not run |
+| `130` | The run was interrupted |
+
+CLI argument, approval, or startup errors can exit `2` before there is a run
+to report. `report` and `feedback` use exit `0` to indicate a successful
+export with intact evidence and exit `2` for an export or integrity error.
+An intact export may still describe a failed, blocked, or unfinished run.
+Feedback includes the required checks and criteria needing attention, evidence
+references, and an exact rerun command when the original plan and source were
+retained with intact evidence. Use the original store and verifier runtime.
+
+### GitHub Actions
+
+Copy the [verification workflow](examples/github-actions/proof.yml) into the
+application repository under `.github/workflows/`. Set the repository
+variable `PROOF_REVISION` to a reviewed full commit SHA of the Proof verifier.
+Commit the reviewed plan at `.proof/approved-plan.json` on the protected
+base branch. The job reads policy from the pull request base commit, binds it
+to the canonical path of the candidate checkout, and seeds a private approval
+store for that job. The candidate is verified from its committed snapshot.
+
+Use branch protection or an organization ruleset to require the trusted Proof
+workflow and review changes to the workflow and policy. The job fails on any
+nonzero verification exit and independently requires a finished, intact pass
+from the report. The artifact contains the report, diagnostics, and failure
+feedback when available. Restrict artifact access to the intended readers
+because reports can contain captured application output. [GitHub Actions artifacts](https://docs.github.com/en/actions/tutorials/store-and-share-data)
+
+### MCP over stdio
+
+Configure the client to launch a trusted Proof binary with these arguments.
+Repeat `--approved-plan` to allow additional preapproved tasks. Include
+`--fetch-deps` at launch if those plans were approved with dependency fetch.
+Omit plans to serve reports only.
+
+```sh
+proof --store /path/to/dedicated-store mcp --approved-plan /path/to/approved-plan.json
+```
+
+| Tool | Input and result |
+| --- | --- |
+| `list_tasks` | No arguments. Returns operator-configured task IDs and their check counts. |
+| `run_approved_plan` | Takes a `task_id` from the list. Runs the approved checks and returns the stored report. |
+| `get_report` | Takes a positive integer `run_id`. Returns the stored report and evidence integrity. |
+
+The operator chooses the store and plans at launch. Clients can read any
+report in that store, so use a dedicated store when sharing access. The only
+tool that writes records runs an approved task and appends its own run. Keep
+the binary, plan files, and store outside agent-writable project directories.
+Clients receive results as structured MCP tool content. [MCP stdio transport](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#stdio)
+
+### Codex and Claude Code hooks
+
+The [Stop hook example](examples/hooks/stop.hooks.json) uses the command-hook
+format documented for Codex CLI 0.177.x and Claude Code 2.1.x. Install its
+`Stop` entry in the user hook config for Codex (`~/.codex/hooks.json`)
+or the user settings for Claude Code (`~/.claude/settings.json`).
+Replace both command paths with trusted absolute paths to Python 3.9 or newer
+and [the hook script](examples/hooks/proof-stop.py). Set `PROOF_BIN`,
+`PROOF_PROJECT`, `PROOF_PLAN`, and `PROOF_STORE` to absolute paths in
+the environment that launches the agent. Set `PROOF_FETCH_DEPS=1` if the
+plan was approved for dependency fetch.
+
+The example runs only for sessions under the configured project. On the
+first stop with a failed or unverified result, it asks the agent to inspect
+the report. It skips the follow-up stop to avoid repeated runs. Proof checks
+committed content, so edits must be committed to be included. [Codex hooks](https://learn.chatgpt.com/docs/hooks#stop) · [Claude Code hooks](https://code.claude.com/docs/en/hooks#stop)
+
 ## Desktop app for macOS
 
 Proof Desktop uses Tauri 2 with the same Rust verifier and local evidence store as
