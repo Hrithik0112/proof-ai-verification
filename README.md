@@ -41,7 +41,7 @@ give it a longer timeout and press Ctrl-C to cancel.
 | `0` | All required checks passed |
 | `1` | At least one required check returned a nonzero exit code |
 | `2` | Invalid plan, or required checks remain unverified due to timeout or execution error |
-| `130` | Interrupted by Ctrl-C |
+| `130` | Cancelled by Ctrl-C or SIGTERM |
 
 ## Inspect a Git repository
 
@@ -133,17 +133,20 @@ select another private directory.
 ./target/debug/proof rerun 1
 ```
 
-History lists recorded outcomes. A run interrupted before finalization stays
-inconclusive. The JSON export checks each artifact against its SHA-256 hash and
+History and JSON reports verify evidence before showing a passing verdict.
+A run interrupted before finalization stays inconclusive. The JSON export
+checks each artifact against its SHA-256 hash and
 includes check results, plan and source identities, command arguments, environment
 metadata, and run events. Evidence paths are relative to the store. A report with
 damaged or missing evidence exits `2`. If required evidence is affected, the report
-downgrades a recorded pass to inconclusive.
+downgrades affected passes to inconclusive and preserves their recorded verdicts.
 
 Reruns use the stored plan and the same built-in fixture bytes or archived source
 snapshot. A sandbox rerun verifies every archived file before execution and uses the
 original image and dependency-fetch settings. Each rerun creates a new record that
-links back to the original run.
+links back to the original run. Browser runs record the Playwright image ID.
+Exact reruns require that image to still be available locally. Start a new
+verification for browser runs recorded before Proof captured the exact image ID.
 
 Proof redacts known credential environment values from saved logs and metadata.
 Use `--redact-env NAME` for additional variables. A plan or snapshot containing a
@@ -333,7 +336,7 @@ capture token usage for authorized planner requests.
 
 Proof Desktop uses Tauri 2 with the same Rust verifier and local evidence store as
 the CLI. The fixture demo runs immediately. For Git projects, start Docker Desktop
-and select **Prepare images** in Proof's settings. To use AI planning, save an
+with Buildx available and select **Prepare images** in Proof's settings. To use AI planning, save an
 OpenAI key to macOS Keychain from the same settings screen.
 
 1. Select a Git repository and enter a specification. Use a local checklist or

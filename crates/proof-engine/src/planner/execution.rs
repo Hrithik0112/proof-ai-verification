@@ -27,6 +27,7 @@ pub struct PlannedReport {
     pub docker_version: Option<String>,
     pub image: Option<&'static str>,
     pub verifier_image: Option<String>,
+    pub browser_image_id: Option<String>,
     pub mode: Mode,
     pub criteria: Vec<Coverage>,
 }
@@ -73,13 +74,22 @@ pub async fn execute(
     preparation_error: Option<&str>,
     cancellation: impl Future<Output = ()>,
 ) -> PlannedReport {
-    execute_with_progress(approved, snapshot, preparation_error, None, cancellation).await
+    execute_with_progress(
+        approved,
+        snapshot,
+        preparation_error,
+        None,
+        None,
+        cancellation,
+    )
+    .await
 }
 
 pub(crate) async fn execute_with_progress(
     approved: &ApprovedPlan,
     snapshot: Option<(&Path, &Snapshot)>,
     preparation_error: Option<&str>,
+    recorded_browser_image: Option<&str>,
     progress: Option<&ProgressSink>,
     cancellation: impl Future<Output = ()>,
 ) -> PlannedReport {
@@ -94,6 +104,7 @@ pub(crate) async fn execute_with_progress(
     let mut docker_version = None;
     let mut image = None;
     let mut verifier_image = None;
+    let browser = sandbox::BrowserRuntime::new(recorded_browser_image);
     for check in &plan.checks {
         if !cancelled.get() {
             tokio::select! { biased; _ = cancellation.as_mut() => {}, _ = ready(()) => {} }
@@ -153,7 +164,10 @@ pub(crate) async fn execute_with_progress(
                                 readiness,
                             };
                             let live = progress.map(|sink| workflow::log_sink(sink, &check.id));
-                            let action = check.action.port().map(|_| &check.action);
+                            let action = check.action.port().map(|_| sandbox::Verification {
+                                action: &check.action,
+                                browser: &browser,
+                            });
                             let report = sandbox::observe_snapshot(
                                 &request,
                                 (path, source),
@@ -205,7 +219,14 @@ pub(crate) async fn execute_with_progress(
         source_sha256: snapshot.map(|(_, source)| source.source_sha256.clone()),
         docker_version,
         image,
-        verifier_image,
+        verifier_image: browser
+            .resolved_image()
+            .map(str::to_owned)
+            .or(verifier_image),
+        browser_image_id: browser
+            .resolved_image()
+            .or(recorded_browser_image)
+            .map(str::to_owned),
         mode: plan.mode,
         criteria,
     }

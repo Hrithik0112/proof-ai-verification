@@ -104,6 +104,11 @@ fn browser_catches_reload_bug_while_existing_tests_pass() {
     assert_eq!(correct["checks"][4]["verdict"], "passed");
     let id = correct["run_id"].as_i64().unwrap().to_string();
     let saved = report(proof(root, &["report", &id]), 0);
+    let image_id = saved["environment"]["tools"]["browser_image_id"]
+        .as_str()
+        .unwrap();
+    assert!(image_id.starts_with("sha256:"));
+    assert_eq!(saved["environment"]["tools"]["verifier_image"], image_id);
     let evidence = saved["evidence"].as_array().unwrap();
     for (kind, signature) in [
         ("screenshot", b"\x89PNG".as_slice()),
@@ -128,7 +133,30 @@ fn browser_catches_reload_bug_while_existing_tests_pass() {
     assert_eq!(damaged["recorded_verdict"], "passed");
     assert_eq!(damaged["verdict"], "inconclusive");
     assert_eq!(damaged["evidence_intact"], false);
+    let check = damaged["result"]["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|check| check["check_id"] == trace["check_id"])
+        .unwrap();
+    assert_eq!(check["verdict"], "inconclusive");
+    assert_eq!(check["reason"]["code"], "evidence_integrity");
+    let persist = damaged["result"]["criteria"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|criterion| {
+            criterion["check_ids"]
+                .as_array()
+                .unwrap()
+                .contains(&trace["check_id"])
+        })
+        .unwrap();
+    assert_eq!(persist["verdict"], "inconclusive");
+    assert_eq!(damaged["result"]["checks"][0]["verdict"], "passed");
     fs::write(&trace_path, original_trace).unwrap();
+    let repeated = report(proof(root, &["rerun", &id]), 0);
+    assert_eq!(repeated["browser_image_id"], image_id);
 
     fs::write(
         repo.join("behavior.json"),

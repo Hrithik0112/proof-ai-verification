@@ -9,10 +9,9 @@ use proof_engine::{
     workflow,
 };
 use serde_json::json;
-use tokio::signal::unix::{SignalKind, signal};
 
 use crate::{
-    run_history::{Persistence, output, verified_report},
+    run_history::{Cancellation, Persistence, output, verified_report},
     write_json,
 };
 
@@ -129,14 +128,11 @@ pub(crate) async fn run(
     fetch: bool,
     report: bool,
 ) -> CliResult {
+    let cancellation = Cancellation::listen()?;
     let store = persistence.open().await?;
     let draft = planner::read_document(path)?;
     let approved = store.authorize_plan(draft, fetch).await?;
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    let (result, exit) = workflow::run_plan(&store, &approved, None, async {
-        interrupt.recv().await;
-    })
-    .await?;
+    let (result, exit) = workflow::run_plan(&store, &approved, None, cancellation.wait()).await?;
     if report {
         let (details, intact) = verified_report(&store, &result).await?;
         output((details, if !intact && exit == 0 { 2 } else { exit }))

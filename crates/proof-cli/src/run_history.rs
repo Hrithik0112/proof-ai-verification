@@ -9,7 +9,7 @@ use proof_engine::{
     store::{Blob, NewRun, Observation, Store, StoredPlan},
     workflow::{self, private_stage},
 };
-use tokio::signal::unix::{SignalKind, signal};
+use tokio::signal::unix::{Signal, SignalKind, signal};
 
 use crate::write_json;
 
@@ -17,6 +17,27 @@ const FIXTURES_RUNTIME: &str = "fixtures-v1";
 const FIXTURES_PROJECT: &str = "built-in fixtures";
 
 type CliResult = Result<u8, Box<dyn std::error::Error>>;
+
+pub(crate) struct Cancellation {
+    interrupt: Signal,
+    terminate: Signal,
+}
+
+impl Cancellation {
+    pub(crate) fn listen() -> std::io::Result<Self> {
+        Ok(Self {
+            interrupt: signal(SignalKind::interrupt())?,
+            terminate: signal(SignalKind::terminate())?,
+        })
+    }
+
+    pub(crate) async fn wait(mut self) {
+        tokio::select! {
+            _ = self.interrupt.recv() => (),
+            _ = self.terminate.recv() => (),
+        }
+    }
+}
 
 #[derive(Args)]
 pub(crate) struct Persistence {
@@ -63,6 +84,7 @@ pub(crate) async fn run_command(persistence: &Persistence, path: &Path) -> CliRe
 }
 
 async fn run_fixtures(store: &Store, plan: &PreparedPlan, original: Option<i64>) -> CliResult {
+    let cancellation = Cancellation::listen();
     let definition = StoredPlan::Fixtures(plan.definition().clone());
     let digest = plan.fixture_digest();
     let run = store
@@ -76,13 +98,8 @@ async fn run_fixtures(store: &Store, plan: &PreparedPlan, original: Option<i64>)
             rerun_of: original,
         })
         .await?;
-    let report = match signal(SignalKind::interrupt()) {
-        Ok(mut interrupt) => {
-            proof_engine::run(plan, async {
-                interrupt.recv().await;
-            })
-            .await
-        }
+    let report = match cancellation {
+        Ok(cancellation) => proof_engine::run(plan, cancellation.wait()).await,
         Err(error) => RunReport::blocked(RunError::SignalHandler {
             message: error.to_string(),
         }),
@@ -94,6 +111,7 @@ pub(crate) async fn sandbox_command(
     persistence: &Persistence,
     request: SandboxRequest,
 ) -> CliResult {
+    let cancellation = Cancellation::listen()?;
     let store = persistence.open().await?;
     let stage = private_stage()?;
     let path = stage.path().join("snapshot");
@@ -113,7 +131,7 @@ pub(crate) async fn sandbox_command(
         &path,
         snapshot,
         archived.as_ref(),
-        None,
+        cancellation,
     )
     .await
 }
@@ -125,12 +143,11 @@ async fn run_sandbox(
     path: &Path,
     snapshot: Result<Snapshot, SandboxReason>,
     archived: Option<&Blob>,
-    original: Option<i64>,
+    cancellation: Cancellation,
 ) -> CliResult {
     let StoredPlan::Sandbox(request) = &definition else {
         unreachable!("sandbox execution needs a sandbox plan")
     };
-    let mut interrupt = signal(SignalKind::interrupt())?;
     let run = store
         .begin(NewRun {
             project,
@@ -142,17 +159,14 @@ async fn run_sandbox(
                 .ok()
                 .map(|snapshot| snapshot.source_sha256.as_str()),
             snapshot: archived,
-            rerun_of: original,
+            rerun_of: None,
         })
         .await?;
     let staged = match snapshot {
         Ok(ref snapshot) => Ok((path, snapshot)),
         Err(reason) => Err(reason),
     };
-    let report = sandbox::run_snapshot(request, staged, async {
-        interrupt.recv().await;
-    })
-    .await;
+    let report = sandbox::run_snapshot(request, staged, cancellation.wait()).await;
     output(store.complete(run, Observation::Sandbox(&report)).await?)
 }
 
@@ -178,14 +192,9 @@ pub(crate) async fn verified_report(
 }
 
 pub(crate) async fn rerun(persistence: &Persistence, id: i64) -> CliResult {
+    let cancellation = Cancellation::listen()?;
     let store = persistence.open().await?;
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    output(
-        workflow::rerun(&store, id, None, async {
-            interrupt.recv().await;
-        })
-        .await?,
-    )
+    output(workflow::rerun(&store, id, None, cancellation.wait()).await?)
 }
 
 pub(crate) fn output((details, exit): (serde_json::Value, u8)) -> CliResult {
