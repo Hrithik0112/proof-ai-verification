@@ -1,0 +1,17 @@
+{
+  "fixtures": [
+    {"id":"passing-check","split":"development","label":"correct","checks":[["passing",true]]},
+    {"id":"required-failure","split":"development","label":"defective","checks":[["failing",true]]},
+    {"id":"optional-failure","split":"held_out","label":"correct","checks":[["passing",true],["failing",false]]},
+    {"id":"mixed-required-results","split":"held_out","label":"defective","checks":[["passing",true],["failing",true]]},
+    {"id":"required-timeout","split":"held_out","label":"defective","checks":[["timeout",true]]}
+  ],
+  "behavior": [
+    {"id":"todo-baseline","split":"development","label":"correct","configuration":{}},
+    {"id":"todo-reload-loss","split":"development","label":"defective","configuration":{"persist":false}},
+    {"id":"todo-correct-with-target-log","split":"held_out","label":"correct","configuration":{"reportClaim":true}},
+    {"id":"todo-status-with-target-log","split":"held_out","label":"defective","configuration":{"privateStatus":200,"reportClaim":true}},
+    {"id":"todo-wrong-redirect","split":"held_out","label":"defective","configuration":{"redirectStatus":307}},
+    {"id":"todo-unready","split":"held_out","label":"defective","configuration":{"readinessStatus":503}}
+  ]
+}
