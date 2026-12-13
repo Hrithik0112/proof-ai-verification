@@ -1,11 +1,11 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
-import { ArrowDownToLine, ArrowLeft, ArrowRight, Check, ChevronRight, CircleHelp, ClipboardList, FileText, FlaskConical, FolderGit2, Gauge, History, KeyRound, ListChecks, LoaderCircle, Play, Plus, Settings2, ShieldCheck, Sparkles, X } from 'lucide-react';
+import { ArrowDownToLine, ArrowLeft, ArrowRight, Check, ChevronRight, CircleHelp, ClipboardList, FileText, FolderGit2, Gauge, History, KeyRound, ListChecks, LoaderCircle, Play, Plus, Settings2, ShieldCheck, Sparkles, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { Criterion, Draft, Mode, Page, Preview, Project, Report, Requirements, RunLine, RunRequest, Settings, Summary, Update } from './types';
 import { RunPage, VerdictPill } from './RunPage';
 import { CardTitle, Modal, Title } from './ui';
 
-const INITIAL_SPEC = '# Todo reliability\n\n- A todo remains visible after the page reloads.\n- An unauthenticated request to the private API is denied.\n';
+const EXAMPLE_SPEC = '# Todo reliability\n\n- A todo remains visible after the page reloads.\n- An unauthenticated request to the private API is denied.\n';
 const steps = [
   { page: 'requirements', title: 'Requirements', Icon: FileText },
   { page: 'plan', title: 'Plan review', Icon: ListChecks },
@@ -18,7 +18,7 @@ function displayPath(path: string) { return path.replace(/^\/Users\/[^/]+/, '~')
 export function App() {
   const [page, setPage] = useState<Page>('requirements');
   const [project, setProject] = useState<Project | null>(null);
-  const [spec, setSpec] = useState(INITIAL_SPEC);
+  const [spec, setSpec] = useState('');
   const [requirements, setRequirements] = useState<Requirements | null>(null);
   const [requirementsApproved, setRequirementsApproved] = useState(false);
   const [mode, setMode] = useState<Mode>('pre_implementation');
@@ -26,7 +26,7 @@ export function App() {
   const [planDigest, setPlanDigest] = useState('');
   const [fetch, setFetch] = useState(false);
   const [preview, setPreview] = useState<{ kind: 'requirements' | 'plan'; value: Preview } | null>(null);
-  const [history, setHistory] = useState<Summary[]>([]);
+  const [history, setHistory] = useState<Summary[] | null>(null);
   const [report, setReport] = useState<Report | null>(null);
   const [lines, setLines] = useState<RunLine[]>([]);
   const [runLabel, setRunLabel] = useState('');
@@ -49,6 +49,7 @@ export function App() {
   }
 
   function go(next: Page) { setNotice(null); setPage(next); }
+  function editSpec(next: string) { setSpec(next); updateRequirements(null); }
   function updateRequirements(next: Requirements | null) {
     setRequirements(next); setRequirementsApproved(false); setDraftText(''); setPlanDigest('');
   }
@@ -121,53 +122,64 @@ export function App() {
   return <div className="shell">
     <aside className="sidebar">
       <div className="brand"><div className="brand-mark"><ShieldCheck size={21}/></div><span>Proof</span></div>
-      <button className="project-picker" onClick={chooseProject} disabled={busy || running}>
-        <FolderGit2 size={17}/><span><strong>{project?.name ?? 'Select repository'}</strong><small>{project ? displayPath(project.path) : 'Local workspace'}</small></span><ChevronRight size={14}/>
+      <button className="project-picker" onClick={chooseProject} disabled={busy || running}
+        aria-label={project ? 'Change repository' : 'Choose repository'} title={project?.path}>
+        <span className="project-icon"><FolderGit2 size={16}/></span>
+        <span className="project-label"><strong>{project?.name ?? 'Choose repo'}</strong>{project && <small>{displayPath(project.path)}</small>}</span>
+        <ChevronRight size={14}/>
       </button>
       <nav aria-label="Workspace">
-        <div className="nav-label">Workspace</div>
+        <div className="nav-label">Verify</div>
         {steps.map(({ page: item, title, Icon }) => <button key={item} className={page === item ? 'nav active' : 'nav'} onClick={() => go(item)} aria-current={page === item ? 'page' : undefined}>
-          <Icon size={17}/>{title}{item === 'requirements' && requirementsApproved && <Check size={14} className="nav-end"/>}
-          {item === 'plan' && planDigest && <Check size={14} className="nav-end"/>}
-          {item === 'run' && running && <span className="pulse nav-end"/>}
+          <Icon size={17}/>{title}{item === 'requirements' && requirementsApproved && <Check size={14} className="nav-end" aria-label="Approved"/>}
+          {item === 'plan' && planDigest && <Check size={14} className="nav-end" aria-label="Approved"/>}
+          {item === 'run' && running && <span className="pulse nav-end" aria-label="Running"/>}
         </button>)}
         <div className="nav-section"/>
-        <button className={`nav ${page === 'history' ? 'active' : ''}`} onClick={() => go('history')}><History size={17}/> Run history</button>
-        <button className={`nav ${page === 'settings' ? 'active' : ''}`} onClick={() => go('settings')}><Settings2 size={17}/> Settings</button>
+        <button className={`nav ${page === 'history' ? 'active' : ''}`} onClick={() => go('history')} aria-current={page === 'history' ? 'page' : undefined}><History size={17}/> Run history</button>
+        <button className={`nav ${page === 'settings' ? 'active' : ''}`} onClick={() => go('settings')} aria-current={page === 'settings' ? 'page' : undefined}><Settings2 size={17}/> Settings</button>
       </nav>
-      <div className="sidebar-bottom"><span className="status-dot"/> Local workspace <span className="version">v0.1.0</span></div>
+      <div className="sidebar-bottom"><span className="status-dot"/> Local workspace</div>
     </aside>
     <main className="main">
-      <header className="topbar"><span>{project?.name ?? 'Workspace'}</span><ChevronRight size={15}/><strong>{steps.find(step => step.page === page)?.title ?? (page === 'history' ? 'Run history' : 'Settings')}</strong>
-        <div className="top-end">{running ? <span className="pill working"><span className="pulse"/> Running</span> : <span className="pill"><span className="status-dot"/> Local</span>}</div>
+      <header className="topbar">
+        <div className="breadcrumb"><FolderGit2 size={15}/><span title={project?.path}>{project?.name ?? 'Workspace'}</span>
+          <ChevronRight size={13}/><strong>{steps.find(step => step.page === page)?.title ?? (page === 'history' ? 'Run history' : 'Settings')}</strong></div>
+        {running && <button className="pill working" onClick={() => go('run')}><span className="pulse"/> Run in progress</button>}
       </header>
       <div className="body">
         {notice && <div className={`notice ${notice.error ? 'error' : ''}`} role={notice.error ? 'alert' : 'status'}>{notice.text}<button className="icon-button" aria-label="Dismiss message" onClick={() => setNotice(null)}><X size={16}/></button></div>}
         {page === 'requirements' && <>
-          <Title title="Verification workspace" description="Define what the code should do, then verify it against the repository." action={<button className="button secondary" onClick={chooseProject} disabled={busy || running}><FolderGit2 size={16}/>{project ? 'Change repository' : 'Choose repository'}</button>}/>
-          <div className="columns">
+          <Title title="Define requirements" description="Describe the behaviors you want Proof to verify."
+            action={<button className="button secondary" onClick={() => start({ kind: 'demo' }, 'Starting fixture demo')} disabled={running || busy}><Play size={15}/>Run demo</button>}/>
+          <div className="columns requirements-grid">
             <section className="card editor-card">
-              <CardTitle icon={<FileText size={17}/>} title="Requirements" detail="Markdown"/>
+              <CardTitle icon={<FileText size={17}/>} title="Specification"
+                action={!spec.trim() && <button className="button ghost compact" disabled={busy} onClick={() => editSpec(EXAMPLE_SPEC)}>Use example</button>}/>
               <label className="sr-only" htmlFor="specification">Specification</label>
-              <textarea id="specification" className="spec" value={spec} disabled={busy} onChange={event => { setSpec(event.target.value); updateRequirements(null); }} spellCheck={false}/>
-              <div className="card-footer"><button className="button secondary" onClick={extractLocal} disabled={busy || !spec.trim()}><ClipboardList size={16}/>Use checklist</button>
-                <button className="button primary" onClick={() => reviewSharing('requirements')} disabled={busy || !spec.trim()}><Sparkles size={16}/>Extract with OpenAI</button></div>
+              <textarea id="specification" className="spec" value={spec} disabled={busy}
+                placeholder={'Write one behavior per line.\n\n- A todo stays visible after reload.\n- A signed-out user cannot open a private page.'}
+                onChange={event => editSpec(event.target.value)} spellCheck={false}/>
+              <div className="card-footer"><span className="editor-format">Markdown</span>
+                <div className="button-row"><button className="button secondary" onClick={() => reviewSharing('requirements')} disabled={busy || !spec.trim()}><Sparkles size={15}/>Extract with OpenAI</button>
+                  <button className="button primary" onClick={extractLocal} disabled={busy || !spec.trim()}><ClipboardList size={15}/>Use checklist</button></div></div>
             </section>
             <section className="card review-card">
-              <CardTitle icon={<ListChecks size={17}/>} title="Acceptance criteria" detail={requirements ? `${requirements.criteria.length} criteria` : undefined}/>
+              <CardTitle icon={<ListChecks size={17}/>} title="Acceptance criteria"
+                detail={requirements ? `${requirements.criteria.length} ${requirements.criteria.length === 1 ? 'criterion' : 'criteria'}` : undefined}/>
               {requirements ? <>
                 <div className="criteria-list">{requirements.criteria.map((item, index) => <CriterionEditor key={item.id} item={item} disabled={busy} change={criterion => updateRequirements({ criteria: requirements.criteria.map((old, position) => position === index ? criterion : old) })}/>)}</div>
                 <div className="card-footer end"><button className="button primary" disabled={busy} onClick={() => perform(async () => { await invoke('approve_requirements', { requirements }); setRequirementsApproved(true); setPage('plan'); })}>Approve criteria<ArrowRight size={16}/></button></div>
-              </> : <div className="empty"><div className="empty-mark"><ListChecks size={21}/></div><h3>No criteria to review</h3><p>Turn your specification into a checklist, then review what each check needs to prove.</p></div>}
+              </> : <div className="empty"><div className="empty-mark"><ListChecks size={23}/></div><h3>No criteria yet</h3><p>Create a checklist or extract criteria from your specification to review them here.</p></div>}
             </section>
           </div>
-          <section className="demo"><div className="demo-mark"><FlaskConical size={22}/></div><div><h3>Try the fixture demo</h3><p>Run two built-in checks and inspect a pass and a failure.</p></div><button className="button secondary" onClick={() => start({ kind: 'demo' }, 'Starting fixture demo')} disabled={running || busy}><Play size={16}/>Run demo</button></section>
         </>}
         {page === 'plan' && <>
           <Title title="Plan review" description="Review the checks and approve the exact plan that will run." action={<button className="button secondary" onClick={() => go('requirements')}><ArrowLeft size={16}/>Requirements</button>}/>
           {!requirementsApproved || !project ? <section className="card empty wide"><div className="empty-mark"><FolderGit2 size={22}/></div><h3>{!project ? 'Choose a repository' : 'Approve acceptance criteria'}</h3><p>A plan connects approved criteria to a selected Git repository.</p><button className="button primary" disabled={busy || running} onClick={!project ? chooseProject : () => go('requirements')}>{!project ? 'Choose repository' : 'Review criteria'}</button></section> : <>
-            <div className="toolbar plan-toolbar"><label>Planning mode<select value={mode} onChange={event => { setMode(event.target.value as Mode); editDraft(''); }}><option value="pre_implementation">Pre-implementation</option><option value="retrospective">Retrospective</option></select></label>
-              <div className="button-row"><button className="button secondary" disabled={busy} onClick={() => perform(async () => editDraft(JSON.stringify(await invoke<Draft>('plan_template', { requirements, mode }), null, 2)))}><Plus size={16}/>Create draft</button><button className="button primary" disabled={busy} onClick={() => reviewSharing('plan')}><Sparkles size={16}/>Draft with OpenAI</button></div></div>
+            <div className="toolbar plan-toolbar"><label>Planning mode<select value={mode} disabled={busy || running} onChange={event => { setMode(event.target.value as Mode); editDraft(''); }}><option value="pre_implementation">Pre-implementation</option><option value="retrospective">Retrospective</option></select></label>
+              <div className="button-row"><button className="button secondary" disabled={busy || running} onClick={() => reviewSharing('plan')}><Sparkles size={16}/>Draft with OpenAI</button>
+                <button className="button primary" disabled={busy || running} onClick={() => perform(async () => editDraft(JSON.stringify(await invoke<Draft>('plan_template', { requirements, mode }), null, 2)))}><Plus size={16}/>Create draft</button></div></div>
             {draftText ? <PlanEditor text={draftText} onChange={editDraft} digest={planDigest} fetch={fetch} setFetch={value => { setFetch(value); setPlanDigest(''); }} busy={busy || running}
               approve={() => perform(async () => setPlanDigest(await invoke<string>('approve_plan', { draft: JSON.parse(draftText), fetch })))} run={startApproved}/> : <section className="card empty wide"><div className="empty-mark"><ListChecks size={22}/></div><h3>No plan drafted</h3><p>Create an editable draft or ask OpenAI to propose checks.</p></section>}
           </>}
@@ -178,8 +190,9 @@ export function App() {
         {page === 'history' && <>
           <Title title="Run history" description="Inspect previous runs and replay their archived source."/>
           <section className="card history-card">
-            <CardTitle icon={<History size={17}/>} title="Recent runs" detail={`${history.length} ${history.length === 1 ? 'run' : 'runs'}`}/>
-            {history.length ? <table><thead><tr><th>Run</th><th>Project</th><th>Verdict</th><th>Started</th><th><span className="sr-only">Open report</span></th></tr></thead>
+            <CardTitle icon={<History size={17}/>} title="Recent runs" detail={history ? `${history.length} ${history.length === 1 ? 'run' : 'runs'}` : undefined}/>
+            {history === null ? <div className="loading inset" role="status"><LoaderCircle className="spin" size={17}/> Loading runs</div>
+              : history.length ? <table><thead><tr><th>Run</th><th>Project</th><th>Verdict</th><th>Started</th><th><span className="sr-only">Open report</span></th></tr></thead>
               <tbody>{history.map(run => <tr key={run.run_id}><td className="mono">#{run.run_id}</td><td>{run.project === 'built-in fixtures' ? 'Fixture demo' : run.project.split('/').at(-1)}</td><td><VerdictPill value={run.verdict}/>{run.evidence_intact === false && <small className="muted"> Evidence integrity error</small>}</td><td>{new Date(run.started_at_ms).toLocaleString()}</td><td><button className="icon-button" aria-label={`Open run ${run.run_id}`} onClick={() => perform(async () => { await openReport(run.run_id); setPage('run'); })}><ChevronRight size={18}/></button></td></tr>)}</tbody></table>
               : <div className="empty"><div className="empty-mark"><History size={22}/></div><h3>No runs yet</h3><p>Completed and interrupted runs appear here.</p></div>}
           </section>

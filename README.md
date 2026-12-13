@@ -4,6 +4,171 @@ Proof is a local verification runtime for AI coding agents. The workspace contai
 shared verification types (`proof-core`), the runtime crate (`proof-engine`), and
 the `proof` command (`proof-cli`).
 
+## How to use Proof
+
+Start with the built-in demo to see a report. For a Git project, use the
+desktop workflow or run an approved plan from the terminal.
+
+### 1. Build the CLI and run the demo
+
+Install [Rust](https://rustup.rs/) and Git, then run these commands from a
+terminal. If you already have the repository, start at the `cd` command.
+
+```sh
+git clone https://github.com/Hrithik0112/proof-ai-verification.git
+cd proof-ai-verification
+cargo build --locked -p proof-cli
+proof="$PWD/target/debug/proof"
+"$proof" --help
+"$proof" run --plan proof.toml
+```
+
+The demo runs without Docker or an API key. It prints one passing check and
+one deliberately failing check, so exit code `1` is expected. Use the
+`run_id` in the output to inspect the stored report.
+
+### 2. Use the macOS desktop app
+
+From the repository root, with Node.js 22 and the Xcode Command Line Tools
+installed, build and open the development app.
+
+```sh
+npm ci --prefix desktop
+npm --prefix desktop run tauri -- build --bundles app -- --locked
+open desktop/src-tauri/target/release/bundle/macos/Proof.app
+```
+
+1. Select **Run demo** to explore the evidence view, or choose a Git repository
+   from the sidebar to verify your own code.
+2. For a Git project, start Docker Desktop with Buildx available. Open
+   **Settings** and select **Prepare images**. Save an OpenAI API key there
+   if you want AI extraction or planning.
+3. In **Requirements**, enter one observable behavior per line, or select
+   **Use example** to load the sample specification. Select **Use checklist**
+   or review and approve an OpenAI extraction request. Check the required
+   criteria before selecting **Approve criteria**.
+4. In **Plan review**, select **Create draft** to edit a plan locally or
+   **Draft with OpenAI** to get proposed checks. Map each required criterion to
+   a check or mark it unverified. Select **Approve plan**, then **Run verification**.
+5. In **Run & evidence**, select a check to see its logs, observations, or
+   artifacts. Export the report as JSON or use **Run history** to reopen it.
+
+### 3. Run an approved Docker plan without an API key
+
+This example provisions the pinned Node image, creates a temporary Git repo from
+the todo fixture, and verifies its existing tests and health endpoint. Run it
+from the Proof checkout with Docker running and `jq` installed. Keep the
+`proof` variable from step 1 in the same shell.
+
+```sh
+docker pull "$("$proof" sandbox image)"
+
+work="$(mktemp -d "${TMPDIR:-/tmp}/proof-todo.XXXXXX")"
+mkdir "$work/todo"
+repo="$(cd "$work/todo" && pwd -P)"
+cp fixtures/todo/package.json fixtures/todo/index.html fixtures/todo/server.cjs \
+  fixtures/todo/behavior.json fixtures/todo/existing.test.cjs "$repo/"
+git -C "$repo" init -q
+git -C "$repo" add .
+git -C "$repo" -c user.name=Proof -c user.email=proof@example.test \
+  -c commit.gpgsign=false commit -qm "Add todo verification fixture"
+
+jq -n '{
+  criteria: [
+    {id:"R1", statement:"Existing tests pass", source_text:"Existing tests pass", required:true, ambiguity:null},
+    {id:"R2", statement:"The health endpoint reports healthy", source_text:"The health endpoint reports healthy", required:true, ambiguity:null}
+  ]
+}' > "$work/requirements.json"
+
+jq -n --arg repo "$repo" --slurpfile requirements "$work/requirements.json" '{
+  schema_version:1, mode:"retrospective", repository:$repo,
+  context:{frameworks:[], package_manager:"npm", npm_scripts:["start","test"]},
+  requirements:$requirements[0], unverified:[],
+  server:{script:"start", port:4173, ready_path:"/health"},
+  checks:[
+    {id:"tests", criterion_ids:["R1"], timeout_seconds:30,
+     action:{type:"npm_script", script:"test"}},
+    {id:"health", criterion_ids:["R2"], timeout_seconds:30,
+     action:{type:"http", port:4173, path:"/health", method:"get", expected_status:200,
+             json_assertions:[{pointer:"/healthy", equals:true}]}}
+  ]
+}' > "$work/plan.json"
+
+"$proof" approve --requirements "$work/requirements.json"
+"$proof" approve --plan "$work/plan.json"
+"$proof" run --approved-plan "$work/plan.json" --report > "$work/report.json"
+jq '{run_id, verdict, exit_code, evidence_intact}' "$work/report.json"
+```
+
+Expect `passed` and exit code `0`. An approved plan checks committed code, so
+commit changes before verifying an updated project. If your project needs
+locked public npm packages, add `--fetch-deps` to both plan approval and
+execution. See [browser verification](#verify-http-and-browser-behavior) to
+add Playwright checks and [AI planning](#plan-checks-from-a-specification) to
+draft checks from a specification.
+
+### 4. Read, export, and rerun a report
+
+Use the original store for these commands. This example takes its run ID from
+the Docker report above. For any other run, copy its ID from `history`.
+
+```sh
+"$proof" history --limit 10
+run_id="$(jq -er '.run_id' "$work/report.json")"
+"$proof" report "$run_id" > "$work/verified-report.json"
+"$proof" feedback "$run_id" > "$work/feedback.json"
+"$proof" rerun "$run_id"
+```
+
+`rerun` uses the archived source and original verification runtime.
+Run the approved plan again to check a newer commit. For automation examples
+and CLI exit codes, see [CI and agent integrations](#ci-and-agent-integrations).
+
+## Architecture
+
+The CLI and macOS app share the Rust engine, approval rules, and local evidence
+store. Docker runs project code in a disposable workspace. Proof records the
+verdict and evidence outside that workspace.
+
+```mermaid
+flowchart TB
+    subgraph INTERFACES["User and automation interfaces"]
+        direction LR
+        DESKTOP["React desktop<br/>Restricted Tauri commands"]
+        CLI["proof-cli<br/>Terminal commands and MCP over stdio"]
+        AUTO["Actions, agent hooks,<br/>benchmark harness, and MCP clients"] --> CLI
+    end
+
+    ENGINE["Shared Rust verification<br/>proof-core · plan, verdict, and evidence types<br/>proof-engine · planning, snapshots, execution, and replay"]
+    DESKTOP --> ENGINE
+    CLI --> ENGINE
+
+    GIT["Local Git repository"] -->|Committed source| ENGINE
+    PROVIDER["OpenAI Responses API"] <-->|Consented planning requests| ENGINE
+    KEYCHAIN["macOS Keychain"] -->|Provider key| ENGINE
+
+    subgraph DOCKER["Docker · disposable verification"]
+        direction TB
+        FETCH["Optional npm dependency fetch"]
+        TARGET["Offline project container"]
+        PROBES["Separate readiness, HTTP, and Playwright sidecars"]
+        FETCH -->|Locked dependencies| TARGET
+        PROBES -->|Loopback requests| TARGET
+    end
+
+    STORE["Local Proof store<br/>SQLite · approvals, histories, and verdicts<br/>Hashed files · snapshots, logs, screenshots, and traces"]
+    FIXTURES["Built-in demo fixtures"]
+    ENGINE <-->|Approved checks and observations| DOCKER
+    ENGINE <-->|Verified reports and archived replay| STORE
+    ENGINE -->|Fixture demo| FIXTURES
+```
+
+The built-in demo uses bundled fixtures and needs neither Docker nor a provider
+credential. Project verification uses committed source, and an exact rerun
+restores the original snapshot and requires the recorded Playwright image
+when browser checks are involved. CLI, desktop, and MCP reports read the same
+stored run and verify its evidence hashes.
+
 ## Development
 
 Install Rust via [rustup](https://rustup.rs/). The repository selects the stable
@@ -155,18 +320,41 @@ its plan or source cannot produce a stored passing verdict.
 
 ## Plan checks from a specification
 
-Proof uses the OpenAI Responses API with structured outputs. On macOS, save an
-API key to Keychain through the hidden prompt.
+Proof uses the OpenAI Responses API with structured outputs. On macOS, use
+the hidden prompt to save your key in Keychain. Replace the example project
+path with the Git repository you want to verify.
 
 ```sh
-proof provider set-key
-proof requirements --spec fixtures/planner/todo.md
-proof requirements --spec fixtures/planner/todo.md --send "$REQUIREMENTS_PREVIEW_SHA" > requirements.json
-proof approve --requirements requirements.json
-proof plan --requirements requirements.json
-proof plan --requirements requirements.json --send "$PLAN_PREVIEW_SHA" > plan.json
-proof approve --plan plan.json
-proof run --approved-plan plan.json
+"$proof" provider set-key
+spec="$PWD/fixtures/planner/todo.md"
+repo="/absolute/path/to/project"
+"$proof" requirements --spec "$spec" > requirements-preview.json
+jq '.request' requirements-preview.json
+```
+
+After reviewing the request, use its digest to authorize extraction. Review
+and edit the resulting criteria before approving them. Then preview a planning
+request for the selected repository.
+
+```sh
+requirements_sha="$(jq -er '.sha256' requirements-preview.json)"
+"$proof" requirements --spec "$spec" --send "$requirements_sha" > requirements.json
+# Review and edit requirements.json before approving it.
+"$proof" approve --requirements requirements.json
+"$proof" plan --requirements requirements.json --repo "$repo" --mode retrospective > plan-preview.json
+jq '.request' plan-preview.json
+```
+
+Review the planning request before sending it. Check the resulting plan,
+including its checks and any unverified criteria, before approving it.
+
+```sh
+plan_sha="$(jq -er '.sha256' plan-preview.json)"
+"$proof" plan --requirements requirements.json --repo "$repo" \
+  --mode retrospective --send "$plan_sha" > plan.json
+# Review and edit plan.json before approving it.
+"$proof" approve --plan plan.json
+"$proof" run --approved-plan plan.json --report > report.json
 ```
 
 Preview commands work offline and print the exact request for review. Use the

@@ -6,8 +6,13 @@ export function Title({ title, description, action }: { title: string; descripti
   return <div className="page-heading"><div><h1>{title}</h1><p>{description}</p></div>{action}</div>;
 }
 
-export function CardTitle({ icon, title, detail }: { icon: ReactNode; title: string; detail?: string }) {
-  return <div className="card-title"><span className="card-icon">{icon}</span><h2>{title}</h2>{detail && <span className="card-detail">{detail}</span>}</div>;
+export function CardTitle({ icon, title, detail, action }: { icon: ReactNode; title: string; detail?: string; action?: ReactNode }) {
+  return <div className="card-title">
+    <span className="card-icon">{icon}</span>
+    <h2>{title}</h2>
+    {detail && <span className="card-detail" title={detail}>{detail}</span>}
+    {action && <div className="card-action">{action}</div>}
+  </div>;
 }
 
 export function Modal({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
