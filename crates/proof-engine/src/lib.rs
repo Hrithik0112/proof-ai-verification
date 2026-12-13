@@ -6,6 +6,7 @@ mod process;
 pub mod repository;
 pub mod sandbox;
 pub mod store;
+pub mod workflow;
 
 use std::{
     future::{Future, ready},
@@ -74,6 +75,14 @@ impl RunReport {
 }
 
 pub async fn run(plan: &PreparedPlan, cancellation: impl Future<Output = ()>) -> RunReport {
+    run_with_progress(plan, None, cancellation).await
+}
+
+async fn run_with_progress(
+    plan: &PreparedPlan,
+    progress: Option<&workflow::ProgressSink>,
+    cancellation: impl Future<Output = ()>,
+) -> RunReport {
     let cancelled = AtomicBool::new(false);
     let cancellation = async {
         cancellation.await;
@@ -101,9 +110,16 @@ pub async fn run(plan: &PreparedPlan, cancellation: impl Future<Output = ()>) ->
                 evidence: Vec::new(),
             }
         } else {
+            workflow::emit(
+                progress,
+                workflow::Progress::CheckStarted {
+                    check_id: check.id.clone(),
+                },
+            );
             tracing::debug!(check_id = %check.id, "starting fixture check");
             verifier.verify(check, cancellation.as_mut()).await
         };
+        workflow::emit_result(progress, &result);
         checks.push(ReportedCheck {
             required: check.required,
             result,

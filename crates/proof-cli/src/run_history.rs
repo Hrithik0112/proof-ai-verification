@@ -1,15 +1,13 @@
-use std::{
-    env, fs, io,
-    os::unix::fs::PermissionsExt,
-    path::{Path, PathBuf},
-};
+use std::path::Path;
+use std::path::PathBuf;
 
 use clap::Args;
 use proof_engine::{
     PreparedPlan, RunError, RunReport,
     repository::Snapshot,
     sandbox::{self, SandboxReason, SandboxRequest},
-    store::{Blob, Error, NewRun, Observation, Store, StoredPlan},
+    store::{Blob, NewRun, Observation, Store, StoredPlan},
+    workflow::{self, private_stage},
 };
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -32,29 +30,9 @@ pub(crate) struct Persistence {
 
 impl Persistence {
     pub(crate) async fn open(&self) -> Result<Store, Box<dyn std::error::Error>> {
-        let path = match self
-            .store
-            .clone()
-            .or_else(|| env::var_os("PROOF_STORE").map(PathBuf::from))
-        {
-            Some(path) => path,
-            None => {
-                if !cfg!(target_os = "macos")
-                    && let Some(path) = env::var_os("XDG_DATA_HOME")
-                {
-                    PathBuf::from(path).join("proof")
-                } else {
-                    let home = env::var_os("HOME").ok_or_else(|| {
-                        io::Error::other("set --store to a private data directory")
-                    })?;
-                    let suffix = if cfg!(target_os = "macos") {
-                        "Library/Application Support/Proof"
-                    } else {
-                        ".local/share/proof"
-                    };
-                    PathBuf::from(home).join(suffix)
-                }
-            }
+        let path = match &self.store {
+            Some(path) => path.clone(),
+            None => Store::default_directory()?,
         };
         Ok(Store::open(&path, &self.redact_env).await?)
     }
@@ -191,50 +169,16 @@ pub(crate) async fn report(persistence: &Persistence, id: i64) -> CliResult {
 
 pub(crate) async fn rerun(persistence: &Persistence, id: i64) -> CliResult {
     let store = persistence.open().await?;
-    let replay = store.replay(id).await?;
-    match replay.plan {
-        StoredPlan::Fixtures(definition) => {
-            let plan = PreparedPlan::try_from(definition)?;
-            if replay.runtime_identity != FIXTURES_RUNTIME
-                || plan.fixture_digest() != replay.source_sha256
-            {
-                return Err(Error::RuntimeMismatch(id).into());
-            }
-            run_fixtures(&store, &plan, Some(id)).await
-        }
-        definition @ StoredPlan::Sandbox(_) => {
-            if replay.runtime_identity != sandbox::runtime_digest() {
-                return Err(Error::RuntimeMismatch(id).into());
-            }
-            let archived = replay
-                .snapshot
-                .as_ref()
-                .ok_or(Error::ReplayUnavailable(id))?;
-            let stage = private_stage()?;
-            let path = stage.path().join("snapshot");
-            let snapshot = store.restore_snapshot(archived, &replay.source_sha256, &path)?;
-            run_sandbox(
-                &store,
-                definition,
-                &replay.project,
-                &path,
-                Ok(snapshot),
-                Some(archived),
-                Some(id),
-            )
-            .await
-        }
-        StoredPlan::Planner { .. } => crate::planning::rerun(&store, replay, id).await,
-    }
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    output(
+        workflow::rerun(&store, id, None, async {
+            interrupt.recv().await;
+        })
+        .await?,
+    )
 }
 
 pub(crate) fn output((details, exit): (serde_json::Value, u8)) -> CliResult {
     write_json(&details)?;
     Ok(exit)
-}
-
-pub(crate) fn private_stage() -> io::Result<tempfile::TempDir> {
-    tempfile::Builder::new()
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir()
 }

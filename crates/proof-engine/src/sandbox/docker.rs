@@ -21,7 +21,7 @@ const CONTROL_TIMEOUT: Duration = Duration::from_secs(15);
 const OUTPUT_LIMIT: usize = 64 * 1024;
 const ARCHIVE_LIMIT: u64 = 256 * 1024 * 1024;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Docker {
     binary: PathBuf,
     endpoint: String,

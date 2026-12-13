@@ -13,6 +13,9 @@ use super::{
 };
 
 const BROWSER_IMAGE: &str = "proof-playwright:1.66.0";
+pub(super) fn browser_image() -> &'static str {
+    BROWSER_IMAGE
+}
 const FRAME_LIMIT: usize = 5 * 1024 * 1024;
 
 pub(super) struct Controller<'a> {

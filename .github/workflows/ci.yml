@@ -30,3 +30,21 @@ jobs:
         run: docker build -t proof-playwright:1.66.0 docker/playwright
       - name: Test Docker isolation and cleanup
         run: cargo test --locked -p proof-cli --test sandbox --test planning --test behavior -- --include-ignored
+
+  desktop:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Install desktop dependencies
+        run: npm ci --prefix desktop
+      - name: Check desktop Rust formatting
+        run: cargo fmt --manifest-path desktop/src-tauri/Cargo.toml --check
+      - name: Package the desktop development bundle
+        run: npm --prefix desktop run tauri -- build --bundles app -- --locked
+      - name: Verify bundle signature
+        run: codesign --verify --deep --strict desktop/src-tauri/target/release/bundle/macos/Proof.app

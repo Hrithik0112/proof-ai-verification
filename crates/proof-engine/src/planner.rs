@@ -16,6 +16,7 @@ use thiserror::Error;
 
 use crate::repository::{Framework, PackageManager, Repository, RepositoryError};
 
+pub(crate) use execution::execute_with_progress;
 pub use execution::{Coverage, PlannedReport, capture_snapshot, execute, runtime_identity};
 
 const SPEC_LIMIT: u64 = 32 * 1024;

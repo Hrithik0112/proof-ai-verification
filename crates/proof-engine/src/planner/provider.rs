@@ -227,6 +227,10 @@ const SERVICE: &str = "dev.proof.planner.openai";
 #[cfg(target_os = "macos")]
 const ACCOUNT: &str = "api-key";
 
+pub fn key_configured() -> bool {
+    read_key().is_ok()
+}
+
 #[cfg(target_os = "macos")]
 pub fn set_key(key: &str) -> Result<(), Error> {
     let key = key.trim();
