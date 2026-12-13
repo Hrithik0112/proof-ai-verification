@@ -827,8 +827,9 @@ impl Container<'_> {
             "--tmpfs=/workspace:rw,nosuid,nodev,exec,size=536870912,mode=0700,uid=1000,gid=1000",
             "--workdir=/workspace",
             "--env=HOME=/tmp/proof-home",
-            "--env=NPM_CONFIG_USERCONFIG=/dev/null",
-            "--env=NPM_CONFIG_GLOBALCONFIG=/dev/null",
+            // npm rejects a single file serving as both configuration sources.
+            "--env=NPM_CONFIG_USERCONFIG=/etc/proof/user.npmrc",
+            "--env=NPM_CONFIG_GLOBALCONFIG=/etc/proof/global.npmrc",
             "--name",
             &format!("{run}-{}", self.role),
             "--label",
@@ -848,6 +849,7 @@ impl Container<'_> {
                     "--log-driver=local",
                     "--log-opt=max-size=1m",
                     "--log-opt=max-file=1",
+                    "--log-opt=compress=false",
                     "--env=NPM_CONFIG_OFFLINE=true",
                 ]
                 .map(str::to_owned),

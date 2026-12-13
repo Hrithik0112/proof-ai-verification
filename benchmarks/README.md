@@ -80,10 +80,29 @@ Measured on macOS arm64 with Proof 0.1.0 and three repetitions per case.
 All three fixture abstentions were the designed timeout. The three held-out
 fixture cases produced three passes, three failures, and three inconclusive
 attempts. All 18 behavior attempts were blocked by the missing local Docker
-socket. The behavior figures measure verifier availability on this host.
-Measuring browser and HTTP detection requires a Docker run. Repeated runs
-matched their input identities in both suites. The baseline uses serial
-execution. Scheduling performance remains unmeasured.
+socket. Those behavior figures measure verifier availability on the host
+before Docker was installed. Repeated runs matched their input identities
+in both suites. The baseline uses serial execution. Scheduling performance
+remains unmeasured.
+
+### Docker Desktop follow-up
+
+Docker Desktop 4.102.0 (Engine 29.10.1 on Linux arm64) completed one trial
+per behavior case. Both correct cases passed. The reload-loss, authorization
+status, and redirect mutations failed their corresponding independent checks.
+The readiness mutation was inconclusive after its probes timed out. All six
+reports had intact evidence.
+
+| Metric | Result |
+| --- | ---: |
+| Defect detection | 3/4 |
+| False acceptance | 0/4 |
+| False rejection | 0/2 |
+| Abstention | 1/6 |
+| Required-criterion coverage | 26/30 |
+| Median run command | 6.12 s |
+
+This run had one trial per case. Measuring flakiness requires repetitions.
 
 ## Planner usage
 
