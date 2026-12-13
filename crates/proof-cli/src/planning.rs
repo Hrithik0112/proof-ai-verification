@@ -1,4 +1,7 @@
-use std::path::Path;
+use std::{
+    io::{self, Write},
+    path::Path,
+};
 
 use clap::{Subcommand, ValueEnum};
 use proof_engine::{
@@ -40,10 +43,14 @@ pub(crate) fn provider_command(command: ProviderCommand) -> CliResult {
     Ok(0)
 }
 
-pub(crate) async fn requirements(path: &Path, consent: Option<&str>) -> CliResult {
+pub(crate) async fn requirements(path: &Path, consent: Option<&str>, usage: bool) -> CliResult {
     let spec = planner::read_spec(path)?;
     if let Some(consent) = consent {
-        write_json(&provider::extract(&spec, consent).await?)?;
+        let (requirements, measurement) = provider::extract_measured(&spec, consent).await?;
+        if usage {
+            write_usage(&measurement)?;
+        }
+        write_json(&requirements)?;
     } else {
         write_json(&provider::extraction_preview(&spec)?)?;
     }
@@ -56,6 +63,7 @@ pub(crate) async fn plan(
     repo: Option<&Path>,
     mode: PlanningMode,
     consent: Option<&str>,
+    usage: bool,
 ) -> CliResult {
     let requirements: Requirements = planner::read_document(path)?;
     let mode = match mode {
@@ -72,7 +80,12 @@ pub(crate) async fn plan(
             .await?
             .authorize_requirements(requirements)
             .await?;
-        write_json(&provider::draft(requirements, repository, mode, consent).await?)?;
+        let (draft, measurement) =
+            provider::draft_measured(requirements, repository, mode, consent).await?;
+        if usage {
+            write_usage(&measurement)?;
+        }
+        write_json(&draft)?;
     } else {
         write_json(&provider::planning_preview(
             &requirements,
@@ -81,6 +94,13 @@ pub(crate) async fn plan(
         )?)?;
     }
     Ok(0)
+}
+
+fn write_usage(measurement: &provider::Measurement) -> Result<(), Box<dyn std::error::Error>> {
+    let mut output = io::stderr().lock();
+    serde_json::to_writer(&mut output, measurement)?;
+    writeln!(output)?;
+    Ok(())
 }
 
 pub(crate) async fn approve(

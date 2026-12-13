@@ -1,4 +1,7 @@
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
@@ -22,6 +25,22 @@ pub struct Preview {
     pub request: Value,
 }
 
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct Usage {
+    pub input_tokens: u64,
+    pub cached_input_tokens: Option<u64>,
+    pub output_tokens: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Measurement {
+    pub provider: &'static str,
+    pub model: &'static str,
+    pub request_sha256: String,
+    pub elapsed_ms: u128,
+    pub usage: Option<Usage>,
+}
+
 impl Preview {
     fn new(name: &str, instruction: &str, input: Value, schema: Value) -> Result<Self, Error> {
         let request = json!({
@@ -37,7 +56,7 @@ impl Preview {
         })
     }
 
-    async fn send<T: DeserializeOwned>(&self, consent: &str) -> Result<T, Error> {
+    async fn send<T: DeserializeOwned>(&self, consent: &str) -> Result<(T, Measurement), Error> {
         if self.sha256 != consent || digest(&(ENDPOINT, &self.request))? != consent {
             return Err(Error::Consent);
         }
@@ -49,6 +68,7 @@ impl Preview {
             .timeout(Duration::from_secs(90))
             .build()
             .map_err(|_| Error::Transport)?;
+        let start = Instant::now();
         let mut response = client
             .post(ENDPOINT)
             .bearer_auth(key)
@@ -66,7 +86,19 @@ impl Preview {
             }
             body.extend_from_slice(&chunk);
         }
-        parse_response(&body)
+        let elapsed_ms = start.elapsed().as_millis();
+        let response: Value = serde_json::from_slice(&body).map_err(|_| Error::ProviderOutput)?;
+        let result = parse_response(&response)?;
+        Ok((
+            result,
+            Measurement {
+                provider: self.provider,
+                model: MODEL,
+                request_sha256: self.sha256.clone(),
+                elapsed_ms,
+                usage: reported_usage(&response),
+            },
+        ))
     }
 }
 
@@ -87,9 +119,17 @@ pub fn extraction_preview(specification: &str) -> Result<Preview, Error> {
 }
 
 pub async fn extract(specification: &str, consent: &str) -> Result<Requirements, Error> {
-    let result: Requirements = extraction_preview(specification)?.send(consent).await?;
+    Ok(extract_measured(specification, consent).await?.0)
+}
+
+pub async fn extract_measured(
+    specification: &str,
+    consent: &str,
+) -> Result<(Requirements, Measurement), Error> {
+    let (result, measurement): (Requirements, _) =
+        extraction_preview(specification)?.send(consent).await?;
     result.validate(Some(specification))?;
-    Ok(result)
+    Ok((result, measurement))
 }
 
 pub fn planning_preview(
@@ -107,17 +147,32 @@ pub fn planning_preview(
 }
 
 pub async fn draft(
-    ApprovedRequirements(requirements): ApprovedRequirements,
+    requirements: ApprovedRequirements,
     repository: Option<(PathBuf, Context)>,
     mode: Mode,
     consent: &str,
 ) -> Result<DraftPlan, Error> {
+    Ok(draft_measured(requirements, repository, mode, consent)
+        .await?
+        .0)
+}
+
+pub async fn draft_measured(
+    ApprovedRequirements(requirements): ApprovedRequirements,
+    repository: Option<(PathBuf, Context)>,
+    mode: Mode,
+    consent: &str,
+) -> Result<(DraftPlan, Measurement), Error> {
     let (path, context) =
         repository.map_or((None, None), |(path, context)| (Some(path), Some(context)));
-    let checks: DraftChecks = planning_preview(&requirements, context.as_ref(), mode)?
-        .send(consent)
-        .await?;
-    build_draft(requirements, path, context, mode, checks, consent)
+    let (checks, measurement): (DraftChecks, _) =
+        planning_preview(&requirements, context.as_ref(), mode)?
+            .send(consent)
+            .await?;
+    Ok((
+        build_draft(requirements, path, context, mode, checks, consent)?,
+        measurement,
+    ))
 }
 
 fn build_draft(
@@ -143,8 +198,7 @@ fn build_draft(
     Ok(draft)
 }
 
-fn parse_response<T: DeserializeOwned>(body: &[u8]) -> Result<T, Error> {
-    let response: Value = serde_json::from_slice(body).map_err(|_| Error::ProviderOutput)?;
+fn parse_response<T: DeserializeOwned>(response: &Value) -> Result<T, Error> {
     if response["status"] != "completed" {
         return Err(Error::ProviderOutput);
     }
@@ -162,6 +216,18 @@ fn parse_response<T: DeserializeOwned>(body: &[u8]) -> Result<T, Error> {
         }
     }
     serde_json::from_str(text.ok_or(Error::ProviderOutput)?).map_err(|_| Error::ProviderOutput)
+}
+
+fn reported_usage(response: &Value) -> Option<Usage> {
+    let usage = &response["usage"];
+    let input_tokens = usage["input_tokens"].as_u64()?;
+    Some(Usage {
+        input_tokens,
+        cached_input_tokens: usage["input_tokens_details"]["cached_tokens"]
+            .as_u64()
+            .filter(|cached| *cached <= input_tokens),
+        output_tokens: usage["output_tokens"].as_u64()?,
+    })
 }
 
 fn string() -> Value {
@@ -271,9 +337,9 @@ fn read_key() -> Result<String, Error> {
 mod tests {
     use super::*;
 
-    fn reply(payload: &Value) -> Vec<u8> {
-        serde_json::to_vec(&json!({"status":"completed", "output":[{"type":"message", "role":"assistant", "status":"completed",
-            "content":[{"type":"output_text", "text":payload.to_string()}]}]})).unwrap()
+    fn reply(payload: &Value) -> Value {
+        json!({"status":"completed", "output":[{"type":"message", "role":"assistant", "status":"completed",
+            "content":[{"type":"output_text", "text":payload.to_string()}]}]})
     }
 
     #[test]
@@ -326,10 +392,9 @@ mod tests {
     #[test]
     fn incomplete_refused_and_unsupported_provider_outputs_are_rejected() {
         for payload in [br#"{"status":"incomplete"}"#.as_slice(),
-            br#"{"status":"completed","output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"refusal"}]}]}"#,
-            b"invalid JSON"]
+            br#"{"status":"completed","output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"refusal"}]}]}"#]
         {
-            assert!(matches!(parse_response::<Requirements>(payload), Err(Error::ProviderOutput)));
+            assert!(matches!(parse_response::<Requirements>(&serde_json::from_slice(payload).unwrap()), Err(Error::ProviderOutput)));
         }
         let shell = reply(
             &json!({"checks":[{"id":"unsafe","criterion_ids":["R1"],"timeout_seconds":5,"action":{"type":"process","executable":"/bin/sh"}}],"unverified":[]}),
@@ -338,5 +403,22 @@ mod tests {
             parse_response::<DraftChecks>(&shell),
             Err(Error::ProviderOutput)
         ));
+    }
+
+    #[test]
+    fn usage_preserves_zero_and_distinguishes_unreported_counts() {
+        let mut response = json!({"usage":{"input_tokens":100,"input_tokens_details":{"cached_tokens":0},"output_tokens":25}});
+        assert_eq!(
+            reported_usage(&response),
+            Some(Usage {
+                input_tokens: 100,
+                cached_input_tokens: Some(0),
+                output_tokens: 25
+            })
+        );
+        response["usage"]["input_tokens_details"]["cached_tokens"] = json!(101);
+        assert_eq!(reported_usage(&response).unwrap().cached_input_tokens, None);
+        response["usage"]["output_tokens"] = Value::Null;
+        assert_eq!(reported_usage(&response), None);
     }
 }

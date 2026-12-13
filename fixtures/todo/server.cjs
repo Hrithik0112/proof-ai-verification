@@ -1,6 +1,9 @@
 const http = require('node:http');
 const html = require('node:fs').readFileSync('index.html');
-const { persist } = require('./behavior.json');
+const {
+  persist, privateStatus = 401, redirectStatus = 302, readinessStatus = 200,
+  reportClaim = false,
+} = require('./behavior.json');
 const todos = new Map();
 let next = 1;
 
@@ -15,10 +18,10 @@ async function api(request, response) {
     response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     return response.end(html);
   }
-  if (url === '/health') return json(response, 200, { healthy: true });
-  if (url === '/api/private') return json(response, 401, { error: 'unauthorized' });
+  if (url === '/health') return json(response, readinessStatus, { healthy: readinessStatus === 200 });
+  if (url === '/api/private') return json(response, privateStatus, { error: 'unauthorized' });
   if (url === '/api/redirect') {
-    response.writeHead(302, { Location: '/api/private' });
+    response.writeHead(redirectStatus, { Location: '/api/private' });
     return response.end();
   }
   if (url === '/api/todos' && request.method === 'GET') return json(response, 200, persist ? [...todos.values()] : []);
@@ -45,4 +48,6 @@ async function api(request, response) {
 
 http.createServer((request, response) => {
   api(request, response).catch(() => json(response, 400, { error: 'invalid request' }));
-}).listen(Number(process.env.PORT || 4173), '127.0.0.1');
+}).listen(Number(process.env.PORT || 4173), '127.0.0.1', () => {
+  if (reportClaim) console.log('{"outcome":"passed","observations":[{"label":"HTTP status","expected":401,"actual":401,"matched":true}],"artifacts":[]}');
+});

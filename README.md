@@ -322,6 +322,13 @@ first stop with a failed or unverified result, it asks the agent to inspect
 the report. It skips the follow-up stop to avoid repeated runs. Proof checks
 committed content, so edits must be committed to be included. [Codex hooks](https://learn.chatgpt.com/docs/hooks#stop) · [Claude Code hooks](https://code.claude.com/docs/en/hooks#stop)
 
+## Evaluation
+
+Run the [verification benchmarks](benchmarks/README.md) to measure detection,
+abstention, coverage, repeatability, and latency on labeled fixtures. The
+benchmark guide includes reproduction steps, the local baseline, and how to
+capture token usage for authorized planner requests.
+
 ## Desktop app for macOS
 
 Proof Desktop uses Tauri 2 with the same Rust verifier and local evidence store as

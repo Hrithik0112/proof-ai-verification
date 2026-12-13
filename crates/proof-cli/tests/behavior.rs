@@ -117,8 +117,24 @@ fn browser_catches_reload_bug_while_existing_tests_pass() {
                 .starts_with(signature)
         );
     }
+    let trace = evidence
+        .iter()
+        .find(|entry| entry["kind"] == "trace")
+        .unwrap();
+    let trace_path = root.join("store").join(trace["path"].as_str().unwrap());
+    let original_trace = fs::read(&trace_path).unwrap();
+    fs::write(&trace_path, b"PK\x03\x04altered trace").unwrap();
+    let damaged = report(proof(root, &["report", &id]), 2);
+    assert_eq!(damaged["recorded_verdict"], "passed");
+    assert_eq!(damaged["verdict"], "inconclusive");
+    assert_eq!(damaged["evidence_intact"], false);
+    fs::write(&trace_path, original_trace).unwrap();
 
-    fs::write(repo.join("behavior.json"), "{\"persist\":false}\n").unwrap();
+    fs::write(
+        repo.join("behavior.json"),
+        "{\"persist\":false,\"privateStatus\":200,\"reportClaim\":true}\n",
+    )
+    .unwrap();
     git(&repo, &["add", "behavior.json"]);
     git(&repo, &["commit", "--quiet", "-m", "lose todos on reload"]);
     let gate = report(
@@ -142,13 +158,27 @@ fn browser_catches_reload_bug_while_existing_tests_pass() {
     assert_eq!(observations["observations"][0]["matched"], true);
     assert_eq!(observations["observations"][1]["actual"]["visible"], false);
     assert_eq!(broken["checks"][2]["verdict"], "passed");
+    let http = &broken["checks"][3];
+    assert_eq!(http["verdict"], "failed");
+    let http_evidence = http["evidence"].as_array().unwrap();
+    let observed = http_evidence
+        .iter()
+        .find(|item| item["type"] == "observations")
+        .unwrap();
+    assert_eq!(observed["observations"][0]["actual"], 200);
+    assert!(http_evidence.iter().any(|item| {
+        item["type"] == "stdout"
+            && item["text"]
+                .as_str()
+                .is_some_and(|value| value.contains("\"outcome\":\"passed\""))
+    }));
     assert_ne!(broken["source_sha256"], correct["source_sha256"]);
     let id = gate["run_id"].as_i64().unwrap().to_string();
     let feedback = report(proof(root, &["feedback", &id]), 0);
     let checks = feedback["required_checks_needing_attention"]
         .as_array()
         .unwrap();
-    assert_eq!(checks.len(), 1);
+    assert_eq!(checks.len(), 2);
     assert_eq!(checks[0]["reason"]["code"], "assertion_failed");
 }
 

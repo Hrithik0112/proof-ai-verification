@@ -55,6 +55,9 @@ enum Commands {
         /// Authorize sending the request with this preview digest.
         #[arg(long)]
         send: Option<String>,
+        /// Emit provider timing and token usage as JSON on stderr.
+        #[arg(long, requires = "send")]
+        usage: bool,
     },
     /// Preview or draft checks for approved acceptance criteria.
     Plan {
@@ -67,6 +70,9 @@ enum Commands {
         /// Authorize sending the request with this preview digest.
         #[arg(long)]
         send: Option<String>,
+        /// Emit provider timing and token usage as JSON on stderr.
+        #[arg(long, requires = "send")]
+        usage: bool,
     },
     /// Approve a reviewed requirements document or plan.
     Approve {
@@ -196,14 +202,15 @@ async fn main() -> ExitCode {
             plan: None,
         } => planning::run(&persistence, &plan, fetch_deps, report).await,
         Commands::Run { .. } => unreachable!("clap requires a run plan"),
-        Commands::Requirements { spec, send } => {
-            planning::requirements(&spec, send.as_deref()).await
+        Commands::Requirements { spec, send, usage } => {
+            planning::requirements(&spec, send.as_deref(), usage).await
         }
         Commands::Plan {
             requirements,
             repo,
             mode,
             send,
+            usage,
         } => {
             planning::plan(
                 &persistence,
@@ -211,6 +218,7 @@ async fn main() -> ExitCode {
                 repo.as_deref(),
                 mode,
                 send.as_deref(),
+                usage,
             )
             .await
         }
