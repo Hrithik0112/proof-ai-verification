@@ -20,6 +20,7 @@ use sqlx::{
 };
 use thiserror::Error;
 
+use crate::workflow::{Progress, ProgressSink};
 use crate::{planner::DraftPlan, sandbox::SandboxRequest};
 pub use artifacts::Blob;
 use artifacts::{MAX_EVIDENCE, Redactor, private_directory, sha256, valid_digest};
@@ -107,6 +108,79 @@ pub struct Replay {
 }
 
 impl Store {
+    pub fn default_directory() -> io::Result<PathBuf> {
+        if let Some(path) = std::env::var_os("PROOF_STORE") {
+            return Ok(path.into());
+        }
+        if !cfg!(target_os = "macos")
+            && let Some(path) = std::env::var_os("XDG_DATA_HOME")
+        {
+            return Ok(PathBuf::from(path).join("proof"));
+        }
+        let home = std::env::var_os("HOME")
+            .ok_or_else(|| io::Error::other("Proof needs a private data directory"))?;
+        let suffix = if cfg!(target_os = "macos") {
+            "Library/Application Support/Proof"
+        } else {
+            ".local/share/proof"
+        };
+        Ok(PathBuf::from(home).join(suffix))
+    }
+
+    pub(crate) fn redacting_sink(&self, sink: ProgressSink) -> ProgressSink {
+        let redactor = self.redactor.clone();
+        std::sync::Arc::new(move |mut event| {
+            match &mut event {
+                Progress::CheckStarted { check_id } | Progress::CheckFinished { check_id, .. } => {
+                    *check_id = redactor.text(check_id)
+                }
+                Progress::Logs {
+                    check_id,
+                    stdout,
+                    stderr,
+                    truncated,
+                } => {
+                    *check_id = redactor.text(check_id);
+                    for output in [stdout, stderr] {
+                        *output = redactor.text(output);
+                        *truncated |= output.len() > 64 * 1024;
+                        output.truncate(output.floor_char_boundary(64 * 1024));
+                    }
+                }
+                _ => {}
+            }
+            sink(event);
+        })
+    }
+
+    pub async fn visual_artifact(
+        &self,
+        run: i64,
+        digest: &str,
+        kind: BrowserArtifact,
+    ) -> Result<Vec<u8>, Error> {
+        if !valid_digest(digest) {
+            return Err(Error::CorruptArtifact("invalid hash".into()));
+        }
+        let label = match kind {
+            BrowserArtifact::Screenshot => "screenshot",
+            BrowserArtifact::Trace => "trace",
+        };
+        let row = sqlx::query(
+            "SELECT sha256, bytes FROM evidence WHERE run_id = ? AND sha256 = ? AND kind = ?",
+        )
+        .bind(run)
+        .bind(digest)
+        .bind(label)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(|| Error::CorruptArtifact(digest.into()))?;
+        let bytes = self.get(&blob_from_row(&row)?, kind.limit())?;
+        if !kind.valid_bytes(&bytes) {
+            return Err(Error::CorruptArtifact(digest.into()));
+        }
+        Ok(bytes)
+    }
     pub async fn open(directory: &Path, redact_env: &[String]) -> Result<Self, Error> {
         private_directory(directory)?;
         let root = directory.canonicalize()?;

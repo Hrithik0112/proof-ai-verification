@@ -13,6 +13,7 @@ use crate::{
     ReportedCheck, RunReport, aggregate, aggregate_required, has_required_evidence,
     repository::{Repository, Snapshot},
     sandbox::{self, SandboxReason, SandboxRequest},
+    workflow::{self, Progress, ProgressSink},
 };
 
 use super::{Action, ApprovedPlan, DraftPlan, Error, Mode, read_document};
@@ -72,6 +73,16 @@ pub async fn execute(
     preparation_error: Option<&str>,
     cancellation: impl Future<Output = ()>,
 ) -> PlannedReport {
+    execute_with_progress(approved, snapshot, preparation_error, None, cancellation).await
+}
+
+pub(crate) async fn execute_with_progress(
+    approved: &ApprovedPlan,
+    snapshot: Option<(&Path, &Snapshot)>,
+    preparation_error: Option<&str>,
+    progress: Option<&ProgressSink>,
+    cancellation: impl Future<Output = ()>,
+) -> PlannedReport {
     let plan = &approved.draft;
     let cancelled = Cell::new(false);
     let cancellation = async {
@@ -91,6 +102,12 @@ pub async fn execute(
         let result = if cancelled.get() {
             status(&check.id, Verdict::Skipped, CheckReason::NotRun)
         } else {
+            workflow::emit(
+                progress,
+                Progress::CheckStarted {
+                    check_id: check.id.clone(),
+                },
+            );
             let launch = match (&check.action, &plan.server) {
                 (Action::NpmScript { script }, _) => Some((script, None)),
                 (_, Some(server)) => Some((
@@ -135,22 +152,16 @@ pub async fn execute(
                                 socket: None,
                                 readiness,
                             };
-                            let report = if check.action.port().is_some() {
-                                sandbox::verify_snapshot(
-                                    &request,
-                                    (path, source),
-                                    &check.action,
-                                    cancellation.as_mut(),
-                                )
-                                .await
-                            } else {
-                                sandbox::run_snapshot(
-                                    &request,
-                                    Ok((path, source)),
-                                    cancellation.as_mut(),
-                                )
-                                .await
-                            };
+                            let live = progress.map(|sink| workflow::log_sink(sink, &check.id));
+                            let action = check.action.port().map(|_| &check.action);
+                            let report = sandbox::observe_snapshot(
+                                &request,
+                                (path, source),
+                                action,
+                                live,
+                                cancellation.as_mut(),
+                            )
+                            .await;
                             docker_version = report.docker_version.clone().or(docker_version);
                             image = Some(report.image);
                             verifier_image = report.verifier_image.clone().or(verifier_image);
@@ -168,13 +179,16 @@ pub async fn execute(
                 None => unavailable(&check.id, "Verification needs approved server settings"),
             }
         };
+        workflow::emit_result(progress, &result);
         results.push(ReportedCheck { required, result });
     }
     for gap in &plan.unverified {
         let id = format!("unverified:{}", gap.criterion_id);
+        let result = unavailable(&id, &gap.reason);
+        workflow::emit_result(progress, &result);
         results.push(ReportedCheck {
             required: plan.required(std::slice::from_ref(&gap.criterion_id)),
-            result: unavailable(&id, &gap.reason),
+            result,
         });
     }
 

@@ -2,15 +2,14 @@ use std::path::Path;
 
 use clap::{Subcommand, ValueEnum};
 use proof_engine::{
-    planner::{self, ApprovedPlan, Context, DraftPlan, Mode, Requirements, provider},
-    repository::Snapshot,
-    store::{Blob, Error, NewRun, Observation, Replay, Store, StoredPlan},
+    planner::{self, Context, DraftPlan, Mode, Requirements, provider},
+    workflow,
 };
 use serde_json::json;
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::{
-    run_history::{Persistence, output, private_stage},
+    run_history::{Persistence, output},
     write_json,
 };
 
@@ -108,109 +107,11 @@ pub(crate) async fn run(persistence: &Persistence, path: &Path, fetch: bool) -> 
     let store = persistence.open().await?;
     let draft = planner::read_document(path)?;
     let approved = store.authorize_plan(draft, fetch).await?;
-    let directory = private_stage()?;
-    let path = directory.path().join("snapshot");
-    let captured = planner::capture_snapshot(&approved, &path);
-    let archive = match &captured {
-        Ok(Some(snapshot)) => store.archive_snapshot(&path, snapshot)?,
-        _ => None,
-    };
-    let project = approved
-        .draft()
-        .repository
-        .as_ref()
-        .map(|path| path.to_string_lossy());
-    run_approved(
-        &store,
-        &approved,
-        project.as_deref().unwrap_or("requirements only"),
-        &path,
-        captured,
-        archive.as_ref(),
-        None,
-    )
-    .await
-}
-
-pub(crate) async fn rerun(store: &Store, replay: Replay, original: i64) -> CliResult {
-    let StoredPlan::Planner {
-        draft,
-        fetch_dependencies,
-    } = replay.plan
-    else {
-        unreachable!("planner rerun needs a planner plan")
-    };
-    if replay.runtime_identity != planner::runtime_identity(&draft) {
-        return Err(Error::RuntimeMismatch(original).into());
-    }
-    let approved = store.authorize_plan(draft, fetch_dependencies).await?;
-    let directory = private_stage()?;
-    let path = directory.path().join("snapshot");
-    let snapshot = replay
-        .snapshot
-        .as_ref()
-        .map(|archive| store.restore_snapshot(archive, &replay.source_sha256, &path))
-        .transpose()?;
-    run_approved(
-        store,
-        &approved,
-        &replay.project,
-        &path,
-        Ok(snapshot),
-        replay.snapshot.as_ref(),
-        Some(original),
-    )
-    .await
-}
-
-async fn run_approved(
-    store: &Store,
-    approved: &ApprovedPlan,
-    project: &str,
-    path: &Path,
-    snapshot: Result<Option<Snapshot>, planner::Error>,
-    archive: Option<&Blob>,
-    original: Option<i64>,
-) -> CliResult {
-    let (snapshot, issue) = match snapshot {
-        Ok(snapshot) => (snapshot, None),
-        Err(error) => (None, Some(error.to_string())),
-    };
-    let recipe = StoredPlan::Planner {
-        draft: approved.draft().clone(),
-        fetch_dependencies: approved.fetch_dependencies(),
-    };
-    let no_source = planner::digest(&"proof:requirements-only")?;
-    let identity = snapshot
-        .as_ref()
-        .map(|value| value.source_sha256.as_str())
-        .or_else(|| {
-            approved
-                .draft()
-                .repository
-                .is_none()
-                .then_some(no_source.as_str())
-        });
     let mut interrupt = signal(SignalKind::interrupt())?;
-    let id = store
-        .begin(NewRun {
-            project,
-            kind: "planner",
-            plan: Some(&recipe),
-            runtime_identity: &planner::runtime_identity(approved.draft()),
-            source_sha256: identity,
-            snapshot: archive,
-            rerun_of: original,
-        })
-        .await?;
-    let result = planner::execute(
-        approved,
-        snapshot.as_ref().map(|snapshot| (path, snapshot)),
-        issue.as_deref(),
-        async {
+    output(
+        workflow::run_plan(&store, &approved, None, async {
             interrupt.recv().await;
-        },
+        })
+        .await?,
     )
-    .await;
-    output(store.complete(id, Observation::Planner(&result)).await?)
 }

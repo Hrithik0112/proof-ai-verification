@@ -226,3 +226,35 @@ The [todo fixture checks](fixtures/todo/checks.json) exercise CRUD, reload
 persistence, an unauthenticated API request, and a redirect. The integration
 test runs the same approved plan against a working fixture and a variant whose
 existing test suite passes while the independent reload check fails.
+
+## Desktop app for macOS
+
+Proof Desktop uses Tauri 2 with the same Rust verifier and local evidence store as
+the CLI. The fixture demo runs immediately. For Git projects, start Docker Desktop
+and select **Prepare images** in Proof's settings. To use AI planning, save an
+OpenAI key to macOS Keychain from the same settings screen.
+
+1. Select a Git repository and enter a specification. Use a local checklist or
+   approve the exact OpenAI request before extracting criteria.
+2. Review and approve the criteria. Create a draft locally or draft with OpenAI.
+   Edit the plan JSON, review the checks and gaps, and approve its digest.
+3. Run verification and follow live check progress and bounded log output. Cancel
+   an active run from its timeline.
+4. Inspect coverage, logs, observations and available screenshots. Export a JSON
+   report or Playwright trace through the save dialog, or rerun an archived run.
+
+Build with Node.js 22, Rust, and the macOS Xcode Command Line Tools.
+
+```sh
+npm ci --prefix desktop
+npm --prefix desktop run tauri -- build --bundles app
+```
+
+Open `desktop/src-tauri/target/release/bundle/macos/Proof.app` from Finder. This
+target produces an ad-hoc-signed development bundle for the build Mac's architecture.
+Distribution to other Macs requires your own signing and notarization. For a live
+development session, use `npm --prefix desktop run tauri -- dev`.
+
+The app uses native dialogs for repository selection and export. Report text is
+displayed as text, and screenshot previews must pass evidence integrity checks.
+The browser view has no general-purpose shell or filesystem permission.

@@ -3,6 +3,7 @@
 mod docker;
 mod verification;
 
+use std::sync::Arc;
 use std::{
     fs,
     future::Future,
@@ -152,6 +153,81 @@ pub fn image() -> &'static str {
     include_str!("sandbox/image.txt").trim()
 }
 
+#[derive(Serialize)]
+pub struct DesktopStatus {
+    pub version: Option<String>,
+    pub runner_ready: bool,
+    pub browser_ready: bool,
+    pub error: Option<String>,
+}
+
+pub async fn desktop_status() -> DesktopStatus {
+    let mut status = DesktopStatus {
+        version: None,
+        runner_ready: false,
+        browser_ready: false,
+        error: None,
+    };
+    let result = async {
+        let stage = crate::workflow::private_stage().map_err(|error| error.to_string())?;
+        let docker = Docker::discover(None, stage.path())?;
+        status.version = Some(docker.validate().await?);
+        status.runner_ready = docker.checked(["image", "inspect", image()]).await.is_ok();
+        status.browser_ready = docker
+            .checked(["image", "inspect", verification::browser_image()])
+            .await
+            .is_ok();
+        Ok::<(), String>(())
+    }
+    .await;
+    status.error = result.err();
+    status
+}
+
+/// Loads the pinned runtime images after a desktop user requests Docker setup.
+pub async fn prepare_desktop_images() -> Result<DesktopStatus, String> {
+    let stage = crate::workflow::private_stage().map_err(|error| error.to_string())?;
+    let docker = Docker::discover(None, stage.path())?;
+    docker.validate().await?;
+    let build = stage.path().join("playwright");
+    fs::create_dir(&build).map_err(|error| error.to_string())?;
+    for (name, bytes) in [
+        (
+            "Dockerfile",
+            include_bytes!("../../../docker/playwright/Dockerfile").as_slice(),
+        ),
+        (
+            "package.json",
+            include_bytes!("../../../docker/playwright/package.json").as_slice(),
+        ),
+        (
+            "package-lock.json",
+            include_bytes!("../../../docker/playwright/package-lock.json").as_slice(),
+        ),
+    ] {
+        fs::write(build.join(name), bytes).map_err(|error| error.to_string())?;
+    }
+    let commands = [
+        ["pull", image()].map(std::ffi::OsString::from).to_vec(),
+        vec![
+            "build".into(),
+            "--tag".into(),
+            verification::browser_image().into(),
+            build.into_os_string(),
+        ],
+    ];
+    for args in commands {
+        let output = tokio::time::timeout(Duration::from_secs(900), docker.output(args, None))
+            .await
+            .map_err(|_| "Docker image setup timed out".to_owned())?
+            .map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            return Err(output.error());
+        }
+    }
+    Ok(desktop_status().await)
+}
+
 pub fn runtime_digest() -> String {
     let mut digest = Sha256::new();
     for script in [
@@ -183,7 +259,7 @@ pub async fn run(
     request: &SandboxRequest,
     cancellation: impl Future<Output = ()>,
 ) -> SandboxReport {
-    run_inner(request, None, None, cancellation).await
+    run_inner(request, None, None, None, cancellation).await
 }
 
 pub async fn run_snapshot(
@@ -191,22 +267,26 @@ pub async fn run_snapshot(
     staged: Result<(&Path, &Snapshot)>,
     cancellation: impl Future<Output = ()>,
 ) -> SandboxReport {
-    run_inner(request, Some(staged), None, cancellation).await
+    run_inner(request, Some(staged), None, None, cancellation).await
 }
 
-pub(crate) async fn verify_snapshot(
+pub(crate) type LiveLogs = Arc<dyn Fn(SandboxLog, SandboxLog) + Send + Sync>;
+
+pub(crate) async fn observe_snapshot(
     request: &SandboxRequest,
     staged: (&Path, &Snapshot),
-    action: &Action,
+    action: Option<&Action>,
+    logs: Option<LiveLogs>,
     cancellation: impl Future<Output = ()>,
 ) -> SandboxReport {
-    run_inner(request, Some(Ok(staged)), Some(action), cancellation).await
+    run_inner(request, Some(Ok(staged)), action, logs, cancellation).await
 }
 
 async fn run_inner(
     request: &SandboxRequest,
     staged: Option<Result<(&Path, &Snapshot)>>,
     verification: Option<&Action>,
+    logs: Option<LiveLogs>,
     cancellation: impl Future<Output = ()>,
 ) -> SandboxReport {
     let started = Instant::now();
@@ -215,7 +295,15 @@ async fn run_inner(
         deadline: started + request.timeout.min(Duration::from_secs(900)),
         cancellation: Box::pin(cancellation),
     };
-    let result = execute(request, staged, verification, &mut budget, &mut report).await;
+    let result = execute(
+        request,
+        staged,
+        verification,
+        logs,
+        &mut budget,
+        &mut report,
+    )
+    .await;
     report.finish(started, result);
     report
 }
@@ -226,6 +314,7 @@ async fn execute<F: Future<Output = ()>>(
     request: &SandboxRequest,
     staged: Option<Result<(&Path, &Snapshot)>>,
     verification: Option<&Action>,
+    logs: Option<LiveLogs>,
     budget: &mut Budget<F>,
     report: &mut SandboxReport,
 ) -> Result<()> {
@@ -290,6 +379,7 @@ async fn execute<F: Future<Output = ()>>(
         containers: Vec::new(),
         creation_uncertain: false,
         target: None,
+        live_logs: logs,
     };
     let result = session
         .execute(request, budget, &source, &stage, report, controller)
@@ -374,6 +464,15 @@ struct Session {
     containers: Vec<String>,
     creation_uncertain: bool,
     target: Option<String>,
+    live_logs: Option<LiveLogs>,
+}
+
+struct LogObserver(tokio::task::JoinHandle<()>);
+
+impl Drop for LogObserver {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 impl Session {
@@ -413,6 +512,7 @@ impl Session {
         self.target = Some(app.clone());
         budget.check().await?;
         self.start(&app).await?;
+        let _logs = self.observe_logs(&app);
         budget.check().await?;
         if let Some(readiness) = &request.readiness {
             self.ready(&app, readiness, budget, report)
@@ -434,6 +534,37 @@ impl Session {
             budget.check().await?;
             terminated(state, report, SandboxReason::CommandFailed)
         }
+    }
+
+    fn observe_logs(&self, id: &str) -> Option<LogObserver> {
+        let publish = self.live_logs.clone()?;
+        let docker = self.docker.clone();
+        let id = id.to_owned();
+        Some(LogObserver(tokio::spawn(async move {
+            let mut previous = None;
+            loop {
+                if let Ok(Ok(output)) = tokio::time::timeout(
+                    Duration::from_millis(500),
+                    docker.checked(["container", "logs", "--tail", "150", &id]),
+                )
+                .await
+                {
+                    let digest = Sha256::digest(
+                        [
+                            output.stdout.text.as_bytes(),
+                            b"\0",
+                            output.stderr.text.as_bytes(),
+                        ]
+                        .concat(),
+                    );
+                    if previous.as_ref() != Some(&digest) {
+                        previous = Some(digest);
+                        publish(output.stdout, output.stderr);
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(700)).await;
+            }
+        })))
     }
 
     async fn create(&mut self, container: Container<'_>) -> Result<String> {
@@ -831,6 +962,7 @@ esac
             containers: Vec::new(),
             creation_uncertain: false,
             target: None,
+            live_logs: None,
         };
 
         let result = session

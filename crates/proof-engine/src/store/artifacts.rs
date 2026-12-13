@@ -66,6 +66,7 @@ pub(super) fn valid_digest(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
+#[derive(Clone)]
 pub(super) struct Redactor(Option<AhoCorasick>);
 
 impl Redactor {

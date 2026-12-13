@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "local",
+  "description": "Proof's own commands for the local main window",
+  "windows": ["main"],
+  "permissions": [
+    "allow-pick-project", "allow-criteria-from-spec", "allow-extraction-preview",
+    "allow-extract-requirements", "allow-approve-requirements", "allow-plan-template",
+    "allow-plan-preview", "allow-draft-plan", "allow-approve-plan", "allow-start-run",
+    "allow-cancel-run", "allow-history", "allow-report", "allow-screenshot",
+    "allow-export-report", "allow-export-trace", "allow-settings",
+    "allow-save-provider-key", "allow-prepare-docker"
+  ]
+}

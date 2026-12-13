@@ -1,5 +1,6 @@
 [workspace]
 members = ["crates/proof-core", "crates/proof-engine", "crates/proof-cli"]
+exclude = ["desktop/src-tauri"]
 resolver = "3"
 
 [workspace.package]
