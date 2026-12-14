@@ -37,7 +37,8 @@ export function RunPage({ report, lines, label, running, busy, cancel, goPlan, r
   const checkNames = checks.length ? checks.map(item => ({ id: item.check_id, state: item.verdict, duration: item.duration_ms }))
     : sandbox ? [{ id: 'sandbox', state: report.verdict, duration: 0 }]
     : lines.map(item => ({ id: item.id, state: item.state, duration: 0 }));
-  const selected = checkNames.some(item => item.id === selection) ? selection : checkNames[0]?.id;
+  const firstFailure = report ? checkNames.find(item => item.state === 'failed')?.id : undefined;
+  const selected = checkNames.some(item => item.id === selection) ? selection : firstFailure ?? checkNames[0]?.id;
   const check = checks.find(item => item.check_id === selected);
   const live = lines.find(item => item.id === selected);
   const artifacts = report?.evidence.filter(item => item.check_id === selected) ?? [];
@@ -68,11 +69,9 @@ export function RunPage({ report, lines, label, running, busy, cancel, goPlan, r
         <div className="metric source"><FileCode2 size={18}/><span>Source digest</span><strong className="mono" title={report?.source_sha256 ?? undefined}>{report?.source_sha256?.slice(0, 12) ?? '—'}</strong></div>
       </section>
       {running && <div className="loading live" role="status"><LoaderCircle size={17} className="spin"/>{label}</div>}
-      {report?.result?.criteria?.length ? <section className="card coverage"><CardTitle icon={<Layers3 size={17}/>} title="Requirement coverage"/>
-        {report.result.criteria.map(criterion => <div key={criterion.criterion_id} className="coverage-row"><code>{criterion.criterion_id}</code><span>{[criterion.check_ids.join(', '), criterion.reason].filter(Boolean).join(' · ')}</span><VerdictPill value={criterion.verdict}/></div>)}</section> : null}
       <div className="columns run-grid">
         <section className="card check-list"><CardTitle icon={<Clock3 size={17}/>} title="Timeline"/>
-          {checkNames.length ? checkNames.map(item => <button key={item.id} className={item.id === selected ? 'check-row selected' : 'check-row'} onClick={() => select(item.id)}><span><strong>{item.id}</strong>{item.duration > 0 && <small>{item.duration} ms</small>}</span><VerdictPill value={item.state}/></button>)
+          {checkNames.length ? checkNames.map(item => <button key={item.id} className={item.id === selected ? 'check-row selected' : 'check-row'} aria-pressed={item.id === selected} onClick={() => select(item.id)}><span><strong>{item.id}</strong>{item.duration > 0 && <small>{item.duration} ms</small>}</span><VerdictPill value={item.state}/></button>)
             : <p className="empty-small muted">Waiting for the first check.</p>}
         </section>
         <section className="card evidence-card"><CardTitle icon={<Terminal size={17}/>} title="Evidence" detail={selected}/>
@@ -83,6 +82,8 @@ export function RunPage({ report, lines, label, running, busy, cancel, goPlan, r
             {['screenshot', 'trace'].includes(item.kind) && <button className="button compact secondary" disabled={!item.verified || opening} onClick={() => viewArtifact(item)}>{item.kind === 'screenshot' ? 'View' : 'Save trace'}</button>}</div>) : <p className="muted">No artifacts for this check.</p>}</div>}
         </section>
       </div>
+      {report?.result?.criteria?.length ? <section className="card coverage"><CardTitle icon={<Layers3 size={17}/>} title="Requirement coverage"/>
+        {report.result.criteria.map(criterion => <div key={criterion.criterion_id} className="coverage-row"><code>{criterion.criterion_id}</code><span>{[criterion.check_ids.join(', '), criterion.reason].filter(Boolean).join(' · ')}</span><VerdictPill value={criterion.verdict}/></div>)}</section> : null}
     </>}
     {photo && <Modal title="Browser screenshot" close={() => setPhoto(null)}><img className="screenshot" src={`data:image/png;base64,${photo}`} alt="Browser screenshot captured by the verifier"/></Modal>}
   </>;

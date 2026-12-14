@@ -39,7 +39,7 @@ open desktop/src-tauri/target/release/bundle/macos/Proof.app
 ```
 
 1. Select **Run demo** to explore the evidence view, or choose a Git repository
-   from the sidebar to verify your own code.
+   from the top bar to verify your own code.
 2. For a Git project, start Docker Desktop with Buildx available. Open
    **Settings** and select **Prepare images**. Save an OpenAI API key there
    if you want AI extraction or planning.
@@ -547,6 +547,16 @@ Open `desktop/src-tauri/target/release/bundle/macos/Proof.app` from Finder. This
 target produces an ad-hoc-signed development bundle for the build Mac's architecture.
 Distribution to other Macs requires your own signing and notarization. For a live
 development session, use `npm --prefix desktop run tauri -- dev`.
+
+If Tauri reports that it cannot run `cargo metadata`, check that Cargo is
+available in the same terminal. With [rustup](https://rust-lang.org/tools/install/)
+installed, load its shell environment and start the app from the repo root.
+
+```sh
+source "$HOME/.cargo/env"
+cargo --version
+npm --prefix desktop run tauri -- dev
+```
 
 The app uses native dialogs for repository selection and export. Report text is
 displayed as text, and screenshot previews must pass evidence integrity checks.
