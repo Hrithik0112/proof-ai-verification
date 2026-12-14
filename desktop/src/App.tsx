@@ -6,6 +6,7 @@ import { RunPage, VerdictPill } from './RunPage';
 import { CardTitle, Modal, Title } from './ui';
 import { VerificationRelay } from './VerificationRelay';
 
+const proofMark = new URL('../src-tauri/icons/icon.png', import.meta.url).href;
 const EXAMPLE_SPEC = '# Todo reliability\n\n- A todo remains visible after the page reloads.\n- An unauthenticated request to the private API is denied.\n';
 const steps = [
   { page: 'requirements', title: 'Requirements', Icon: FileText },
@@ -122,7 +123,7 @@ export function App() {
 
   return <div className="shell">
     <header className="appbar">
-      <div className="brand"><div className="brand-mark"><ShieldCheck size={21}/></div><span>Proof</span></div>
+      <div className="brand"><img className="brand-mark" src={proofMark} alt="" width={34} height={34}/><span>Proof</span></div>
       <button className="project-picker" onClick={chooseProject} disabled={busy || running}
         aria-label={project ? 'Change repository' : 'Choose repository'} title={project?.path}>
         <span className="project-icon"><FolderGit2 size={16}/></span>

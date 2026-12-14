@@ -58,13 +58,10 @@ svg { flex: 0 0 auto; }
 }
 
 .brand-mark {
-  display: grid;
+  display: block;
   width: 34px;
   height: 34px;
-  place-items: center;
-  border-radius: 9px;
-  background: var(--accent);
-  color: #fff;
+  flex: 0 0 auto;
 }
 
 .project-picker {

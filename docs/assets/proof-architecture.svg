@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1050 642" role="img" aria-labelledby="title desc">
+<title id="title">Proof system architecture</title><desc id="desc">Three client entry points connect to the shared Rust engine. The engine reads Git, requests optional OpenAI planning, invokes isolated Docker checks, and writes evidence to SQLite and hashed local files.</desc>
+<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M1 1 7 4 1 7" fill="none" stroke="#475348" stroke-width="1.4"/></marker><filter id="sketch" x="-5%" y="-10%" width="110%" height="120%"><feTurbulence type="fractalNoise" baseFrequency=".035" numOctaves="2" seed="7" result="noise"/><feDisplacementMap in="SourceGraphic" in2="noise" scale="2.3"/></filter></defs>
+<style>text{font-family:system-ui,sans-serif;fill:#29372d}.label{font-size:18px;font-weight:700}.body{font-size:14px}.group{font-size:15px;font-weight:750;letter-spacing:.06em}</style>
+<rect width="1050" height="642" rx="18" fill="#fcfaf4"/>
+<text x="44" y="42" class="group">ENTRY POINTS</text>
+<path d="M184 153 Q184 183 403 211" fill="none" stroke="#475348" stroke-width="2" marker-end="url(#arrow)" filter="url(#sketch)"/>
+<path d="M524 153 L524 211" fill="none" stroke="#475348" stroke-width="2" marker-end="url(#arrow)" filter="url(#sketch)"/>
+<path d="M865 153 Q865 184 645 211" fill="none" stroke="#475348" stroke-width="2" marker-end="url(#arrow)" filter="url(#sketch)"/>
+<path d="M286 266 L333 266" fill="none" stroke="#475348" stroke-width="2" marker-end="url(#arrow)" filter="url(#sketch)"/>
+<path d="M718 247 L764 247" fill="none" stroke="#475348" stroke-width="2" marker-end="url(#arrow)" filter="url(#sketch)"/>
+<path d="M764 294 L718 294" fill="none" stroke="#475348" stroke-width="2" marker-end="url(#arrow)" filter="url(#sketch)"/>
+<path d="M437 322 Q437 356 286 383" fill="none" stroke="#475348" stroke-width="2" marker-end="url(#arrow)" filter="url(#sketch)"/>
+<path d="M608 322 Q608 356 769 383" fill="none" stroke="#475348" stroke-width="2" marker-end="url(#arrow)" filter="url(#sketch)"/>
+<rect x="44" y="61" width="282" height="92" rx="11" fill="#e8e1fa" stroke="#374238" stroke-width="2" filter="url(#sketch)"/>
+<text x="60" y="89" class="label">Proof Desktop</text>
+<text x="60" y="114" class="body">React interface → restricted Tauri IPC</text>
+<rect x="384" y="61" width="282" height="92" rx="11" fill="#e8e1fa" stroke="#374238" stroke-width="2" filter="url(#sketch)"/>
+<text x="400" y="89" class="label">Proof CLI</text>
+<text x="400" y="114" class="body">Terminal · GitHub Actions · agent hooks</text>
+<rect x="724" y="61" width="282" height="92" rx="11" fill="#e8e1fa" stroke="#374238" stroke-width="2" filter="url(#sketch)"/>
+<text x="740" y="89" class="label">MCP over stdio</text>
+<text x="740" y="114" class="body">Approved tasks and stored reports</text>
+<rect x="44" y="213" width="242" height="107" rx="11" fill="#e3eddf" stroke="#374238" stroke-width="2" filter="url(#sketch)"/>
+<text x="60" y="241" class="label">Local Git repository</text>
+<text x="60" y="266" class="body">Committed source and</text>
+<text x="60" y="286" class="body">snapshot identity</text>
+<rect x="333" y="211" width="385" height="111" rx="11" fill="#fff0bd" stroke="#374238" stroke-width="2" filter="url(#sketch)"/>
+<text x="349" y="239" class="label">Shared Rust verification engine</text>
+<text x="349" y="264" class="body">proof-core types · plan approval · snapshots</text>
+<text x="349" y="284" class="body">Scheduling · verdicts · report export · reruns</text>
+<rect x="764" y="213" width="242" height="107" rx="11" fill="#e8e1fa" stroke="#374238" stroke-width="2" filter="url(#sketch)"/>
+<text x="780" y="241" class="label">Optional OpenAI planning</text>
+<text x="780" y="266" class="body">Consent before sending requests</text>
+<text x="780" y="286" class="body">Credential in macOS Keychain</text>
+<rect x="44" y="384" width="548" height="213" rx="13" fill="#edf4e8" stroke="#526953" stroke-width="2" stroke-dasharray="7 5"/><text x="65" y="416" class="group">DOCKER ISOLATION</text>
+<rect x="65" y="435" width="230" height="121" rx="11" fill="#deecd8" stroke="#374238" stroke-width="2" filter="url(#sketch)"/>
+<text x="81" y="463" class="label">Project container</text>
+<text x="81" y="488" class="body">Pinned runtime · offline</text>
+<text x="81" y="508" class="body">Readiness and checks</text>
+<text x="81" y="528" class="body">Separate optional npm fetch</text>
+<rect x="344" y="435" width="225" height="121" rx="11" fill="#deecd8" stroke="#374238" stroke-width="2" filter="url(#sketch)"/>
+<text x="360" y="463" class="label">Verification sidecars</text>
+<text x="360" y="488" class="body">Readiness, HTTP, and Playwright</text>
+<text x="360" y="508" class="body">Loopback requests</text>
+<text x="360" y="528" class="body">Observations · traces · screenshots</text>
+<path d="M340 494 L298 494" fill="none" stroke="#475348" stroke-width="2" marker-end="url(#arrow)" filter="url(#sketch)"/>
+<rect x="633" y="384" width="373" height="213" rx="11" fill="#e3edfa" stroke="#374238" stroke-width="2" filter="url(#sketch)"/>
+<text x="649" y="412" class="label">Local evidence store</text>
+<text x="649" y="437" class="body">SQLite: approvals, runs, checks, verdicts</text>
+<text x="649" y="457" class="body">Hashed files: snapshots, logs, screenshots, traces</text>
+<text x="649" y="477" class="body"></text>
+<text x="649" y="497" class="body">Reports check evidence hashes. Exact reruns</text>
+<text x="649" y="517" class="body">restore archived source and the recorded</text>
+<text x="649" y="537" class="body">Playwright image for browser checks.</text>
+</svg>
