@@ -1,9 +1,10 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
-import { ArrowDownToLine, ArrowLeft, ArrowRight, Check, ChevronRight, CircleHelp, ClipboardList, FileText, FolderGit2, Gauge, History, KeyRound, ListChecks, LoaderCircle, Play, Plus, Settings2, ShieldCheck, Sparkles, X } from 'lucide-react';
+import { ArrowDownToLine, ArrowLeft, ArrowRight, Check, ChevronsUpDown, ChevronRight, CircleHelp, ClipboardList, Database, FileText, FolderGit2, Gauge, History, KeyRound, ListChecks, LoaderCircle, Play, Plus, Settings2, ShieldCheck, Sparkles, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { Criterion, Draft, Mode, Page, Preview, Project, Report, Requirements, RunLine, RunRequest, Settings, Summary, Update } from './types';
 import { RunPage, VerdictPill } from './RunPage';
 import { CardTitle, Modal, Title } from './ui';
+import { VerificationRelay } from './VerificationRelay';
 
 const EXAMPLE_SPEC = '# Todo reliability\n\n- A todo remains visible after the page reloads.\n- An unauthenticated request to the private API is denied.\n';
 const steps = [
@@ -120,16 +121,22 @@ export function App() {
   function startApproved() { return start({ kind: 'plan', draft: JSON.parse(draftText) as Draft, fetch }, 'Starting verification'); }
 
   return <div className="shell">
-    <aside className="sidebar">
+    <header className="appbar">
       <div className="brand"><div className="brand-mark"><ShieldCheck size={21}/></div><span>Proof</span></div>
       <button className="project-picker" onClick={chooseProject} disabled={busy || running}
         aria-label={project ? 'Change repository' : 'Choose repository'} title={project?.path}>
         <span className="project-icon"><FolderGit2 size={16}/></span>
         <span className="project-label"><strong>{project?.name ?? 'Choose repo'}</strong>{project && <small>{displayPath(project.path)}</small>}</span>
-        <ChevronRight size={14}/>
+        <ChevronsUpDown size={14}/>
       </button>
+      <div className="app-status">
+        {running ? <button className="pill working" onClick={() => go('run')}><span className="pulse"/> Run in progress</button>
+          : <span className="local-status"><span className="status-dot"/>Local workspace</span>}
+      </div>
+    </header>
+    <aside className="sidebar">
       <nav aria-label="Workspace">
-        <div className="nav-label">Verify</div>
+        <div className="nav-label">Verification</div>
         {steps.map(({ page: item, title, Icon }) => <button key={item} className={page === item ? 'nav active' : 'nav'} onClick={() => go(item)} aria-current={page === item ? 'page' : undefined}>
           <Icon size={17}/>{title}{item === 'requirements' && requirementsApproved && <Check size={14} className="nav-end" aria-label="Approved"/>}
           {item === 'plan' && planDigest && <Check size={14} className="nav-end" aria-label="Approved"/>}
@@ -139,19 +146,21 @@ export function App() {
         <button className={`nav ${page === 'history' ? 'active' : ''}`} onClick={() => go('history')} aria-current={page === 'history' ? 'page' : undefined}><History size={17}/> Run history</button>
         <button className={`nav ${page === 'settings' ? 'active' : ''}`} onClick={() => go('settings')} aria-current={page === 'settings' ? 'page' : undefined}><Settings2 size={17}/> Settings</button>
       </nav>
-      <div className="sidebar-bottom"><span className="status-dot"/> Local workspace</div>
     </aside>
     <main className="main">
-      <header className="topbar">
-        <div className="breadcrumb"><FolderGit2 size={15}/><span title={project?.path}>{project?.name ?? 'Workspace'}</span>
-          <ChevronRight size={13}/><strong>{steps.find(step => step.page === page)?.title ?? (page === 'history' ? 'Run history' : 'Settings')}</strong></div>
-        {running && <button className="pill working" onClick={() => go('run')}><span className="pulse"/> Run in progress</button>}
-      </header>
       <div className="body">
         {notice && <div className={`notice ${notice.error ? 'error' : ''}`} role={notice.error ? 'alert' : 'status'}>{notice.text}<button className="icon-button" aria-label="Dismiss message" onClick={() => setNotice(null)}><X size={16}/></button></div>}
         {page === 'requirements' && <>
-          <Title title="Define requirements" description="Describe the behaviors you want Proof to verify."
-            action={<button className="button secondary" onClick={() => start({ kind: 'demo' }, 'Starting fixture demo')} disabled={running || busy}><Play size={15}/>Run demo</button>}/>
+          <section className="requirements-hero" aria-labelledby="requirements-heading">
+            <div className="hero-copy">
+              <h1 id="requirements-heading">Define requirements</h1>
+              <p>Describe the behaviors Proof should verify in your repository.</p>
+              <button className="button hero-button" onClick={() => start({ kind: 'demo' }, 'Starting fixture demo')} disabled={running || busy}>
+                <Play size={15}/>Run demo
+              </button>
+            </div>
+            <VerificationRelay/>
+          </section>
           <div className="columns requirements-grid">
             <section className="card editor-card">
               <CardTitle icon={<FileText size={17}/>} title="Specification"
@@ -170,7 +179,11 @@ export function App() {
               {requirements ? <>
                 <div className="criteria-list">{requirements.criteria.map((item, index) => <CriterionEditor key={item.id} item={item} disabled={busy} change={criterion => updateRequirements({ criteria: requirements.criteria.map((old, position) => position === index ? criterion : old) })}/>)}</div>
                 <div className="card-footer end"><button className="button primary" disabled={busy} onClick={() => perform(async () => { await invoke('approve_requirements', { requirements }); setRequirementsApproved(true); setPage('plan'); })}>Approve criteria<ArrowRight size={16}/></button></div>
-              </> : <div className="empty"><div className="empty-mark"><ListChecks size={23}/></div><h3>No criteria yet</h3><p>Create a checklist or extract criteria from your specification to review them here.</p></div>}
+              </> : <div className="empty criteria-empty">
+                <div className="empty-mark"><ListChecks size={23}/></div>
+                <h3>No criteria yet</h3>
+                <p>Create a checklist from your specification, then review what each check needs to prove.</p>
+              </div>}
             </section>
           </div>
         </>}
@@ -209,7 +222,7 @@ export function App() {
               {settings.docker.error && <p className="muted">Start Docker Desktop to prepare the pinned images. {settings.docker.error}</p>}
               <div className="button-row"><button className="button secondary" disabled={busy} onClick={() => perform(async () => setSettings(await invoke<Settings>('settings')))}>Refresh status</button><button className="button primary" disabled={busy || running || !settings.docker.version} onClick={() => perform(async () => { const docker = await invoke<Settings['docker']>('prepare_docker'); setSettings({ ...settings, docker }); })}><ArrowDownToLine size={16}/>{busy ? 'Preparing…' : 'Prepare images'}</button></div>
             </div></section>
-            <section className="card"><CardTitle icon={<FolderGit2 size={17}/>} title="Evidence store"/><div className="settings-content"><code>{displayPath(settings.store_directory)}</code></div></section>
+            <section className="card store-card"><CardTitle icon={<Database size={17}/>} title="Evidence store"/><div className="settings-content"><code>{displayPath(settings.store_directory)}</code></div></section>
           </div>}
         </>}
       </div>
