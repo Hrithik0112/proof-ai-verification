@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "verdict": "failed",
+  "exit_code": 1,
+  "evidence_intact": true,
+  "checks": [
+    {
+      "check_id": "passing-fixture",
+      "evidence": [
+        {
+          "text": "fixture passed\n",
+          "truncated": false,
+          "type": "stdout"
+        },
+        {
+          "text": "",
+          "truncated": false,
+          "type": "stderr"
+        },
+        {
+          "code": 0,
+          "type": "exit_status"
+        }
+      ],
+      "required": true,
+      "verdict": "passed"
+    },
+    {
+      "check_id": "failing-fixture",
+      "evidence": [
+        {
+          "text": "",
+          "truncated": false,
+          "type": "stdout"
+        },
+        {
+          "text": "fixture failed\n",
+          "truncated": false,
+          "type": "stderr"
+        },
+        {
+          "code": 1,
+          "type": "exit_status"
+        }
+      ],
+      "reason": {
+        "code": "non_zero_exit"
+      },
+      "required": true,
+      "verdict": "failed"
+    }
+  ]
+}
